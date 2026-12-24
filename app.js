@@ -3,6 +3,7 @@ import {
   formatUnits, parseAbi, BaseError, decodeAbiParameters, parseAbiParameters,
 } from 'viem'
 import { getNoirWallet } from '@noir-wallet/sdk'
+import { BATCH_LIMIT, markDuplicates, splitReceipts, toCsv, totals } from './batch.js'
 import { loadCore } from './core.js'
 import { getTransaction, latestHeight, hexToBytes } from './lightwalletd.js'
 import { checks, claimKey, commitment, decodeReceipt, encodeReceipt, memoFor, quote } from './protocol.js'
@@ -240,6 +241,28 @@ async function treasurerSigner() {
   return wallet
 }
 
+/** Everything checked about one receipt, for the single view and for a batch. Throws if the key opens nothing. */
+async function inspect(receipt, tx) {
+  const opened = core({ op: 'open', tx: tx.raw, pool: receipt.pool, index: receipt.index, ock: receipt.ock })
+  // Without a deployment there is no pool to compare the memo with; that row is marked, not failed.
+  const result = checks({ receipt, opened, height: tx.height, tip: tx.tip, deployment: deployment ?? {}, merchants: config.merchants, minConfirmations: config.minConfirmations })
+
+  let amount, paid, poolError
+  const rows = [...result.rows]
+  if (deployment) {
+    try {
+      amount = quote(opened.zatoshi, deployment.tokensPerZec)
+      const uid = await read('claimed', [await claimKey(receipt)])
+      if (BigInt(uid) > 0n) paid = uid
+      rows.push({ ok: amount > 0n && amount <= BigInt(deployment.maxPerClaim), label: 'Within the pool cap on BNB Chain', detail: `${formatUnits(amount, 6)} tUSD, cap ${formatUnits(BigInt(deployment.maxPerClaim), 6)}` })
+    } catch (e) {
+      poolError = `not reachable: ${errorText(e)}`
+      rows.push({ ok: false, label: 'Pool on BNB Chain', detail: poolError })
+    }
+  }
+  return { opened, result, rows, amount, paid, poolError }
+}
+
 async function openReceipt() {
   const list = $('checks')
   current = undefined
@@ -252,22 +275,7 @@ async function openReceipt() {
     const receipt = decodeReceipt($('receipt').value)
     list.replaceChildren(el('li', { textContent: 'Fetching the transaction…' }))
     const tx = await transaction(receipt.txid)
-    const opened = core({ op: 'open', tx: tx.raw, pool: receipt.pool, index: receipt.index, ock: receipt.ock })
-    // Without a deployment there is no pool to compare the memo with; that row is marked, not failed.
-    const result = checks({ receipt, opened, height: tx.height, tip: tx.tip, deployment: deployment ?? {}, merchants: config.merchants, minConfirmations: config.minConfirmations })
-
-    let amount, paid
-    const rows = [...result.rows]
-    if (deployment) {
-      try {
-        amount = quote(opened.zatoshi, deployment.tokensPerZec)
-        const uid = await read('claimed', [await claimKey(receipt)])
-        if (BigInt(uid) > 0n) paid = uid
-        rows.push({ ok: amount > 0n && amount <= BigInt(deployment.maxPerClaim), label: 'Within the pool cap on BNB Chain', detail: `${formatUnits(amount, 6)} tUSD, cap ${formatUnits(BigInt(deployment.maxPerClaim), 6)}` })
-      } catch (e) {
-        rows.push({ ok: false, label: 'Pool on BNB Chain', detail: `not reachable: ${errorText(e)}` })
-      }
-    }
+    const { opened, result, rows, amount, paid } = await inspect(receipt, tx)
 
     list.replaceChildren(...rows.map((r) =>
       el('li', { className: r.ok ? 'ok' : r.na ? 'na' : 'bad' }, el('b', { textContent: r.label }), el('span', { textContent: r.detail }))))
@@ -286,6 +294,82 @@ async function openReceipt() {
   } catch (e) {
     list.replaceChildren(el('li', { className: 'bad' }, el('b', { textContent: 'Receipt rejected' }), el('span', { textContent: errorText(e) })))
   }
+}
+
+// ---------- 2b. several receipts at once. Checking and exporting only; paying stays one by one. ----------
+
+let batchRun = 0
+
+async function batchRow({ line, text }, fetched) {
+  const row = { line }
+  let receipt, tx
+  try { receipt = decodeReceipt(text) } catch (e) { return { ...row, status: 'rejected', reason: errorText(e) } }
+  Object.assign(row, { txid: receipt.txid, pool: receipt.pool, shielded_pool: receipt.pool, index: receipt.index, output_index: receipt.index, text })
+  try {
+    if (!fetched.has(receipt.txid)) fetched.set(receipt.txid, transaction(receipt.txid))
+    tx = await fetched.get(receipt.txid)
+  } catch (e) {
+    return { ...row, status: 'unchecked', reason: `transaction not fetched: ${errorText(e)}` }
+  }
+  try {
+    const { opened, result, rows, amount, paid, poolError } = await inspect(receipt, tx)
+    Object.assign(row, {
+      merchant: result.merchant?.label ?? opened.address, memo: opened.memo, payee: result.memo?.payee,
+      zatoshi: opened.zatoshi, amount_taz: zec(opened.zatoshi),
+      tusd: amount, amount_tusd: amount === undefined ? '' : formatUnits(amount, 6),
+    })
+    if (poolError) return { ...row, status: 'unchecked', reason: `pool ${poolError}` }
+    const failed = rows.filter((r) => !r.ok && !r.na)
+    if (failed.length) return { ...row, status: 'rejected', reason: failed.map((r) => `${r.label}: ${r.detail}`).join('; ') }
+    return { ...row, status: paid ? 'reimbursed' : 'valid', reason: '' }
+  } catch (e) {
+    return { ...row, status: 'rejected', reason: errorText(e) }
+  }
+}
+
+const STATUS = { valid: 'Valid', reimbursed: 'Valid, already reimbursed', duplicate: 'Duplicate', rejected: 'Rejected', unchecked: 'Not checked' }
+
+function clearBatch() {
+  batchRun++
+  $('batchSummary').textContent = ''
+  $('batchList').replaceChildren()
+  $('batchCsv').hidden = true
+  $('batchCsv').removeAttribute('href')
+  $('batchCheck').disabled = false
+}
+
+async function checkBatch() {
+  clearBatch()
+  const run = batchRun
+  const say = (text) => { $('batchSummary').textContent = text }
+  const entries = splitReceipts($('batch').value)
+  if (!entries.length) return say('Paste one receipt per line first.')
+  if (entries.length > BATCH_LIMIT) return say(`Too many receipts: ${entries.length}. Check at most ${BATCH_LIMIT} at a time.`)
+  $('batchCheck').disabled = true
+  const fetched = new Map()
+  const checked = []
+  for (const entry of entries) {
+    say(`Checking ${checked.length + 1} of ${entries.length}…`)
+    checked.push(await batchRow(entry, fetched))
+    if (run !== batchRun) return // the paste changed while we were checking it
+  }
+  const rows = markDuplicates(checked)
+  const t = totals(rows)
+  const tusd = (v) => (deployment ? ` (${formatUnits(v, 6)} tUSD)` : '')
+  say(`Valid total: ${zec(t.zatoshi)} TAZ${tusd(t.tusd)} from ${t.valid + t.reimbursed} receipt(s).` +
+    (deployment ? ` Still to reimburse: ${formatUnits(t.dueTusd, 6)} tUSD (${t.valid}). Already reimbursed: ${t.reimbursed}.` : '') +
+    ` Not counted: ${t.duplicate} duplicate, ${t.rejected} rejected, ${t.unchecked} not checked.`)
+  $('batchList').replaceChildren(...rows.map((r) => el('li', { className: r.status },
+    el('b', { textContent: `Line ${r.line}: ${STATUS[r.status]}` }),
+    el('span', { textContent: [r.amount_taz && `${r.amount_taz} TAZ`, r.merchant && (r.merchant.length > 60 ? short(r.merchant) : r.merchant), r.reason].filter(Boolean).join(' · ') }),
+    ...(r.status === 'valid' || r.status === 'reimbursed' ? [el('button', { className: 'ghost small', textContent: 'Open above', onclick: () => {
+      $('receipt').value = r.text
+      openReceipt()
+      $('receipt').scrollIntoView({ behavior: 'smooth', block: 'start' })
+    } })] : []))))
+  $('batchCsv').href = `data:text/csv;charset=utf-8,${encodeURIComponent('\uFEFF' + toCsv(rows))}`
+  $('batchCsv').hidden = false
+  $('batchCheck').disabled = false
 }
 
 /** The whole flow on the published example, step by step, with each result checked before it is shown. */
@@ -388,6 +472,8 @@ async function main() {
   $('tear').onclick = tearOff
   $('tearNoir').onclick = tearOffWithNoir
   $('open').onclick = openReceipt
+  $('batchCheck').onclick = checkBatch
+  $('batch').oninput = clearBatch
   $('pay').onclick = reimburse
   $('flip').onclick = () => {
     const v = $('receipt').value.trim()
