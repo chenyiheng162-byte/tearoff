@@ -624,7 +624,7 @@ async function tour(example) {
     step(`Treasurer: that receipt opens ${zec(opened.zatoshi)} TAZ to ${result.merchant.label}; the memo names this pool and the payee.`)
 
     step(second.every((r) => r.ok)
-      ? `Zcash: a second operator's full node has it in block ${facts.height}, ${facts.confirmations} deep; this browser re-hashed the header, checked its proof of work and matched the output commitment.`
+      ? `Zcash: a full node run by someone else has this payment in block ${facts.height}, ${facts.confirmations} blocks deep. This browser checked that block's proof of work itself, and that the output the receipt opens is in it.`
       : 'Zcash: the second source could not be asked just now (rate limit or network), so this run is not cross-checked.')
 
     if (!deployment) step('BNB Chain: no pool is deployed for this page, so there is nothing to compare.')

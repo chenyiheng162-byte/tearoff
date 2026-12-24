@@ -94,7 +94,7 @@ test('one button runs the whole flow', async () => {
   await page.click('#tour')
   await page.waitForSelector('#steps[data-done]', { timeout: 120000 })
   assert.equal((await page.$$('#steps li')).length, 7)
-  assert.match(await text(page, '#steps'), /re-hashed the header, checked its proof of work and matched the output commitment/)
+  assert.match(await text(page, '#steps'), /checked that block's proof of work itself, and that the output the receipt opens is in it/)
   // The panel must also open after this button, which first puts a "Hand it to the treasurer" button on the page.
   assert.equal(await page.$eval('#handCheck', (n) => n.hidden), false)
   assert.ok((await page.$eval('#handFacts', (n) => n.textContent)).includes(saved.node.hash))
