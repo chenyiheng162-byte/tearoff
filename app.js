@@ -5,7 +5,8 @@ import {
 import { getNoirWallet } from '@noir-wallet/sdk'
 import { BATCH_LIMIT, markDuplicates, splitReceipts, toCsv, totals } from './batch.js'
 import { loadCore } from './core.js'
-import { getTransaction, latestHeight, hexToBytes } from './lightwalletd.js'
+import { getCompactBlock, getTransaction, latestHeight, hexToBytes } from './lightwalletd.js'
+import { crossCheck, nodeBlock } from './onchain.js'
 import { checks, claimKey, commitment, decodeReceipt, encodeReceipt, memoFor, quote } from './protocol.js'
 
 const poolAbi = parseAbi([
@@ -48,6 +49,32 @@ const publicClient = () => createPublicClient({ chain: chain(), transport: http(
 async function transaction(txid) {
   const [tx, tip] = await Promise.all([getTransaction(config.lightwalletd, txid), latestHeight(config.lightwalletd)])
   return { ...tx, tip }
+}
+
+// One full-node answer per block for the whole page: the public gateway allows very few calls.
+const blocks = new Map()
+function cached(height) {
+  if (!blocks.has(height)) {
+    blocks.set(height, nodeBlock(config.fullNode, height).catch((e) => { blocks.delete(height); throw e }))
+  }
+  return blocks.get(height)
+}
+
+/** The second, independent look at the chain. Never throws: a failure becomes a failing row. */
+async function onChain(receipt, tx) {
+  const opens = (raw) => {
+    try { core({ op: 'open', tx: raw, pool: receipt.pool, index: receipt.index, ock: receipt.ock }); return true } catch { return false }
+  }
+  if (!(tx.height > 0)) return { rows: [], facts: {} } // not mined: the "Mined" row already fails
+  try {
+    const compact = await getCompactBlock(config.lightwalletd, tx.height)
+    let node = null, nodeError
+    try { node = await cached(tx.height) } catch (e) { nodeError = errorText(e) }
+    if (node && node.hash !== compact.hash) blocks.delete(tx.height) // ask again next time, in case of a reorg
+    return await crossCheck({ ...receipt, raw: tx.raw, height: tx.height, compact, node, nodeError, opens, minConfirmations: config.minConfirmations })
+  } catch (e) {
+    return { facts: {}, rows: [{ id: 'onchain', ok: false, unavailable: true, label: 'Second look at the chain', detail: `not completed: ${errorText(e)}` }] }
+  }
 }
 
 // ---------- 1. payer ----------
@@ -182,8 +209,23 @@ async function showLedger() {
   }
 }
 
+const utc = (t) => `${new Date(t * 1000).toISOString().slice(0, 19).replace('T', ' ')} UTC`
+
+/** The values just checked, and the two commands that fetch them without this page. */
+function showHandCheck(receipt, facts) {
+  if (!facts.blockHash) return
+  const call = (method, params) => `curl -s ${config.fullNode} -H 'content-type: application/json' -d '${JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })}'`
+  $('handFacts').replaceChildren(...[
+    ['Zcash txid', receipt.txid], ['Block', `${facts.height} (${utc(facts.time)})`], ['Block hash', facts.blockHash],
+    ['Confirmations', String(facts.confirmations)], ['Merkle root', facts.merkleRoot],
+    [`Output ${receipt.index} (${receipt.pool}) commitment cmx`, facts.cmx], ['Ephemeral key', facts.epk],
+  ].flatMap(([k, v]) => [el('dt', { textContent: k }), el('dd', { textContent: v ?? '(not found)' })]))
+  $('handCmds').textContent = [call('getblock', [String(facts.height), 1]), call('getrawtransaction', [receipt.txid, 0])].join('\n\n')
+  $('hand').hidden = false
+}
+
 /** Reads the BAS record of an already paid output and checks it against what this receipt opens. */
-async function showRecord(uid, receipt, opened) {
+async function showRecord(uid, receipt, opened, facts = {}) {
   const r = await record(uid)
   const matches = r.attester.toLowerCase() === deployment.pool.toLowerCase() && r.schema === deployment.schema &&
     r.key === (await claimKey(receipt)) && r.committed === (await commitment(receipt, opened))
@@ -194,6 +236,8 @@ async function showRecord(uid, receipt, opened) {
       el('dt', { textContent: 'BNB Attestation Service record' }), el('dd', {}, r.uid),
       el('dt', { textContent: 'Record matches this receipt' }),
       el('dd', { id: 'recordMatch', textContent: matches ? `yes: ${formatUnits(r.amount, 6)} tUSD to ${r.payee}` : 'NO: do not trust this record' }),
+      ...(facts.time ? [el('dt', { textContent: 'Order of events' }), el('dd', { id: 'order',
+        textContent: `${r.time >= facts.time ? 'ok' : 'NO'}: Zcash block ${utc(facts.time)}, BNB record ${utc(r.time)}` })] : []),
       ...(done ? [el('dt', { textContent: 'Reimbursement transaction' }), el('dd', {}, explorer('tx', done))] : []),
     ),
     el('button', { id: 'again', className: 'ghost small', textContent: 'Try to claim it again (dry run)', onclick: async () => {
@@ -248,7 +292,8 @@ async function inspect(receipt, tx) {
   const result = checks({ receipt, opened, height: tx.height, tip: tx.tip, deployment: deployment ?? {}, merchants: config.merchants, minConfirmations: config.minConfirmations })
 
   let amount, paid, poolError
-  const rows = [...result.rows]
+  const chainCheck = await onChain(receipt, tx)
+  const rows = [...result.rows, ...chainCheck.rows]
   if (deployment) {
     try {
       amount = quote(opened.zatoshi, deployment.tokensPerZec)
@@ -260,7 +305,7 @@ async function inspect(receipt, tx) {
       rows.push({ ok: false, label: 'Pool on BNB Chain', detail: poolError })
     }
   }
-  return { opened, result, rows, amount, paid, poolError }
+  return { opened, result, rows, amount, paid, poolError, chain: chainCheck.facts }
 }
 
 async function openReceipt() {
@@ -270,12 +315,13 @@ async function openReceipt() {
   $('pay').textContent = 'Reimburse'
   $('payResult').replaceChildren()
   $('seen').hidden = true
+  $('hand').hidden = true
   try {
     if (!$('receipt').value.trim()) throw new Error('Paste a receipt first, or press the example button at the top.')
     const receipt = decodeReceipt($('receipt').value)
     list.replaceChildren(el('li', { textContent: 'Fetching the transaction…' }))
     const tx = await transaction(receipt.txid)
-    const { opened, result, rows, amount, paid } = await inspect(receipt, tx)
+    const { opened, result, rows, amount, paid, chain: facts } = await inspect(receipt, tx)
 
     list.replaceChildren(...rows.map((r) =>
       el('li', { className: r.ok ? 'ok' : r.na ? 'na' : 'bad' }, el('b', { textContent: r.label }), el('span', { textContent: r.detail }))))
@@ -283,10 +329,11 @@ async function openReceipt() {
     $('seenTo').textContent = result.merchant?.label ?? short(opened.address)
     $('seenMemo').textContent = opened.memo || '(none)'
     $('seen').hidden = false
-    current = { receipt, opened, result, amount, raw: tx.raw, paid }
+    showHandCheck(receipt, facts)
+    current = { receipt, opened, result, amount, raw: tx.raw, paid, rows, facts }
     if (paid) {
       $('pay').textContent = 'Already reimbursed'
-      await showRecord(paid, receipt, opened)
+      await showRecord(paid, receipt, opened, facts)
     } else if (deployment) {
       $('pay').disabled = !rows.every((r) => r.ok)
       if (amount !== undefined) $('pay').textContent = `Reimburse ${formatUnits(amount, 6)} tUSD`
@@ -320,6 +367,7 @@ async function batchRow({ line, text }, fetched) {
     })
     if (poolError) return { ...row, status: 'unchecked', reason: `pool ${poolError}` }
     const failed = rows.filter((r) => !r.ok && !r.na)
+    if (failed.length && failed.every((r) => r.unavailable)) return { ...row, status: 'unchecked', reason: failed.map((r) => r.detail).join('; ') }
     if (failed.length) return { ...row, status: 'rejected', reason: failed.map((r) => `${r.label}: ${r.detail}`).join('; ') }
     return { ...row, status: paid ? 'reimbursed' : 'valid', reason: '', bas_record: paid }
   } catch (e) {
@@ -397,8 +445,14 @@ async function tour(example) {
     $('receipt').value = example.receipt
     await openReceipt()
     if (!current?.result.ok) throw new Error('a treasurer check failed; see the list under step 2')
-    const { opened, result, paid, raw, receipt } = current
+    const { opened, result, paid, raw, receipt, rows, facts } = current
+    const second = rows.filter((r) => ['node', 'header', 'depth', 'output', 'onchain'].includes(r.id))
+    if (second.some((r) => !r.ok && !r.unavailable)) throw new Error('the chain check failed; see the list under step 2')
     step(`Treasurer: that receipt opens ${zec(opened.zatoshi)} TAZ to ${result.merchant.label}; the memo names this pool and the payee.`)
+
+    step(second.every((r) => r.ok)
+      ? `Zcash: a second operator's full node has it in block ${facts.height}, ${facts.confirmations} deep; this browser re-hashed the header and matched the output commitment.`
+      : 'Zcash: the second source could not be asked just now (public rate limit), so this run is not cross-checked.')
 
     if (!deployment) step('BNB Chain: no pool is deployed for this page, so there is nothing to compare.')
     else if (paid && $('recordMatch')?.textContent.startsWith('yes')) {
