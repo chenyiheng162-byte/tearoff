@@ -71,10 +71,11 @@
     <summary>Check several receipts at once</summary>
     <label>Receipts, one per line<textarea id="batch" rows="4" spellcheck="false" placeholder="tearoff1.…"></textarea></label>
     <button id="batchCheck">Check all</button>
+    <button id="batchExample" class="ghost" hidden>Try three lines: one good, one repeat, one broken</button>
     <p id="batchSummary" aria-live="polite"></p>
     <ul id="batchList"></ul>
     <a id="batchCsv" download="tearoff-receipts.csv" hidden>Download CSV</a>
-    <p class="fine">Each receipt is checked on its own; a repeated payment counts once. Reimbursing is still one receipt at a time, above. Statuses are as of the check. The CSV is built in this browser and names merchants and memos, so share it with care.</p>
+    <p class="fine">Each receipt is checked on its own; a repeated payment counts once. Reimbursing is still one receipt at a time, above. Statuses are as of the check. The CSV is built in this browser and names merchants and memos, so share it with care; to add it up, use its counted columns.</p>
   </details>
   <div id="ledgerBox" hidden>
     <h3>Pool ledger, read from the BNB Attestation Service</h3>

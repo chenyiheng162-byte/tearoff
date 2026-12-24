@@ -76,4 +76,7 @@ test('batch: the CSV quotes every cell and defuses cells that start like a formu
   const csv = toCsv([{ line: 1, memo: '=HYPERLINK("x")', merchant: '@shop' }])
   assert.equal(csv.split('\r\n')[0], CSV_COLUMNS.map((c) => `"${c}"`).join(','))
   assert.ok(csv.includes(`"'@shop","'=HYPERLINK(""x"")"`))
+  const counted = toCsv(['valid', 'reimbursed', 'duplicate', 'rejected', 'unchecked'].map((status) => ({ status, amount_taz: '0.01', amount_tusd: '0.4' })))
+    .trim().split('\r\n').slice(1).map((l) => l.split(',').slice(CSV_COLUMNS.indexOf('counted_taz')).slice(0, 2).join())
+  assert.deepEqual(counted, ['"0.01","0.4"', '"0.01","0.4"', '"",""', '"",""', '"",""'])
 })

@@ -46,7 +46,8 @@ page in another browser and check the payment again: it shows **Already reimburs
 record checked against the receipt. **Change one character of the key**: nothing opens.
 **Check several receipts at once** takes one receipt per line, checks each on its own, counts a repeated
 payment once, sums the valid ones and exports a CSV (cells starting like a spreadsheet formula are
-escaped). Reimbursing stays one receipt at a time.
+escaped; the `counted_` columns add up to the page's total, and a reimbursed row carries its BAS record).
+A button there fills in three example lines: one good, one repeat, one broken. Reimbursing stays one receipt at a time.
 **Try to claim it again (dry run)** asks the pool contract, without a transaction, and it refuses.
 
 Use `localhost`, not `127.0.0.1`: Noir Wallet is only injected on https pages and `localhost`.

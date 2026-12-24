@@ -125,8 +125,12 @@ test('batch of three (one repeat, one broken): only one is counted and the CSV s
     await page.waitForSelector('#pay:not([disabled])', { timeout: 120000 })
     await page.click('#pay')
     await waitText(page, '#payResult', /Reimbursed once/)
-    await page.click('#batchCheck')
+    assert.equal(await page.$eval('#batchCsv', (a) => a.hidden), true, 'a payment withdraws the outdated CSV')
+    assert.match(await text(page, '#batchSummary'), /reimbursed after this check/)
+    await page.click('#batchExample') // the same three lines, filled in for a visitor
     await waitText(page, '#batchSummary', /Still to reimburse: 0 tUSD \(0\)\. Already reimbursed: 1/)
+    const after = await page.$eval('#batchCsv', async (a) => (await (await fetch(a.href)).text()))
+    assert.match(after.split('\r\n')[1], /^"1","reimbursed",.*"0x[0-9a-f]{64}"$/)
     await page.type('#batch', ' ')
     assert.equal(await page.$eval('#batchCsv', (a) => a.hidden), true, 'an edited paste drops the old result')
   } finally {
