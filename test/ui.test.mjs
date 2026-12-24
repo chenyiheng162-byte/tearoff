@@ -67,6 +67,32 @@ test('one reimbursement across two browsers; the second one reads the BAS record
   await waitText(third, '#ledgerHead', /1 reimbursement/)
 })
 
+test('one button runs the whole flow', async () => {
+  const page = await open(demo.url)
+  await page.click('#tour')
+  await page.waitForSelector('#steps[data-done]', { timeout: 120000 })
+  assert.equal((await page.$$('#steps li')).length, 4)
+  assert.equal((await page.$$('#steps li.bad')).length, 0)
+  assert.match(await text(page, '#steps'), /local fork already reimbursed/)
+})
+
+test('the page as hosted (public BSC testnet): the flow ends on the real record and links to it', { skip: !existsSync(new URL('../web/deployment.testnet.json', import.meta.url)) }, async () => {
+  demo.stop() // removes deployment.local.json, so the page reads the public deployment
+  const web = await serve(4178)
+  try {
+    const page = await open(web.url)
+    await page.click('#tour')
+    await page.waitForSelector('#steps[data-done]', { timeout: 120000 })
+    assert.equal((await page.$$('#steps li.bad')).length, 0)
+    assert.match(await text(page, '#steps'), /BSC testnet already reimbursed/)
+    const { reimbursement } = read('../web/deployment.testnet.json')
+    assert.ok(await page.$(`#evidence a[href$="${reimbursement.tx}"]`))
+  } finally {
+    web.stop()
+    demo = await startDemo({ rpcPort: 8549, webPort: 4179 })
+  }
+})
+
 test('empty input gets a plain sentence', async () => {
   const page = await open(demo.url)
   await page.click('#tear')

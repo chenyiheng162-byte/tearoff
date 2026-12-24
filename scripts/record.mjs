@@ -7,6 +7,7 @@ import puppeteer from 'puppeteer-core'
 import ffmpeg from '@ffmpeg-installer/ffmpeg'
 import { ROOT } from './chain.mjs'
 import { startDemo } from './demo.mjs'
+import { serve } from './serve.mjs'
 import { CHROME } from './testnet/session.mjs'
 import { noirMock } from '../test/noir-mock.mjs'
 import { decodeReceipt, parseMemo } from '../web/protocol.js'
@@ -21,6 +22,7 @@ mkdirSync(frameDir, { recursive: true })
 
 
 const demo = await startDemo({ rpcPort: 8547, webPort: 4175 })
+let hosted
 const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--mute-audio'] })
 try {
   const page = await browser.newPage()
@@ -29,7 +31,8 @@ try {
   await page.goto(demo.url)
   await page.waitForSelector('body[data-ready]')
   // The page scrolls above a caption bar, so captions never cover it.
-  await page.addStyleTag({ content: 'html{overflow:hidden}body{height:690px;overflow:auto}#caption{position:fixed;left:0;right:0;bottom:0;height:110px;display:flex;align-items:center;justify-content:center;background:#141310;color:#fff;font:600 21px/1.35 system-ui;padding:0 60px;text-align:center}' })
+  const captionBar = () => page.addStyleTag({ content: 'html{overflow:hidden}body{height:690px;overflow:auto}#caption{position:fixed;left:0;right:0;bottom:0;height:110px;display:flex;align-items:center;justify-content:center;background:#141310;color:#fff;font:600 21px/1.35 system-ui;padding:0 60px;text-align:center}' })
+  await captionBar()
 
   const caption = async (text, ms = 4000) => {
     await page.evaluate((t) => {
@@ -89,6 +92,18 @@ try {
   await page.waitForSelector('#checks li.bad', { timeout: 60000 })
   await show('#checks')
   await caption('Change one character of the key: nothing opens.', 4500)
+  // Last scene: the page exactly as hosted, reading the public testnet instead of the fork.
+  demo.stop()
+  hosted = await serve(4175)
+  await page.goto(hosted.url)
+  await page.waitForSelector('body[data-ready]')
+  await captionBar()
+  await caption('Now without the fork: the page as hosted, on PUBLIC BSC testnet. One button, no wallet.', 3500)
+  await page.click('#tour')
+  await page.waitForSelector('#steps[data-done]', { timeout: 120000 })
+  await show('#evidence', 'end')
+  await caption('The real reimbursement is on BSC testnet: tx 0x1dd303c3...4b8161128. Follow the links to check it.', 7000)
+  await caption('For DAO and grant treasuries: repay ZEC-funded expenses from BNB Chain, once per payment.', 5500)
   await show('header')
   await caption('Limits: the contract cannot verify Zcash (the treasurer does). Payee and token amount are public.', 6000)
   await caption('Testnet only. The Noir Wallet extension was not tested. Built with AI assistance.', 5500)
@@ -105,4 +120,5 @@ try {
 } finally {
   await browser.close()
   demo.stop()
+  hosted?.stop()
 }

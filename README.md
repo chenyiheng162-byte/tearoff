@@ -7,7 +7,29 @@ To be reimbursed you currently send a screenshot (easy to fake) or your viewing 
 everything). Tearoff hands the treasurer the *outgoing cipher key of one output* instead. It
 opens that payment and nothing else; the treasurer then reimburses once from a pool on BNB Chain.
 
-Built for the BNB Chain Privacy Hackathon, ZEC x NoirWallet track. Built with AI assistance.
+Built for the BNB Chain Privacy Hackathon, Shielded Labs x NoirWallet track. Built with AI assistance.
+
+- **Live demo:** https://chenyiheng162-byte.github.io/tearoff/ (press **Run the whole flow**, no wallet needed)
+- **Video** (silent, English captions): https://github.com/chenyiheng162-byte/tearoff/releases/download/v0.1.0/tearoff-demo.mp4
+- **On chain:** [Zcash testnet payment](https://testnet.zecblock.com/tx/cca9ef317a01dc53e901d06d51c74cacb1757a42ccc1578412e5e93c0edddc39) ·
+  [reimbursement on BSC testnet](https://testnet.bscscan.com/tx/0x1dd303c3511e9463ace3a5837f265948b94abfd2ecef2111d044b1f4b8161128) ·
+  [pool contract](https://testnet.bscscan.com/address/0xe7890Ed408b73A34518b813704dAccB866eC122f)
+
+## Who it is for, and what BNB Chain gets
+
+DAOs, grant programs and small teams that hold their budget in stablecoins on BNB Chain and have
+contributors who pay bills in shielded ZEC. Without this, the choice is a screenshot or handing over a
+viewing key.
+
+- **For the contributor:** ZEC stays usable for real expenses without exposing balance or history.
+- **For the treasury:** it checks the payment itself, pays at most once per Zcash output, and keeps a
+  ledger other people can read on BNB Chain.
+- **For BNB Chain:** the payout happens there: stablecoin transfers from a BNB pool and a BNB
+  Attestation Service record per claim.
+- **To keep it going:** there is no server and no custody by us; each treasury deploys and funds its own
+  pool. Before real use it needs a multisig treasurer, a price source instead of the fixed rate, a real
+  stablecoin, a managed merchant list, Zcash mainnet with a lightwalletd the treasury trusts, an audit,
+  and a test with the Noir Wallet extension. None of these is done.
 
 ## Run it in one minute
 
@@ -18,7 +40,8 @@ npm ci
 npm run demo        # forks BSC testnet locally, deploys the pool, serves http://127.0.0.1:4173
 ```
 
-Open the page and press **Check a real Zcash testnet payment**, then **Reimburse**. Open the same
+Open the page and press **Check a real Zcash testnet payment**, then **Reimburse** (or **Run the whole
+flow** to see every step at once). Open the same
 page in another browser and check the payment again: it shows **Already reimbursed**, with the BAS
 record checked against the receipt. **Change one character of the key**: nothing opens.
 
@@ -55,8 +78,10 @@ The paying account must spend from its **Orchard/Ironwood** balance. A payment f
 would use a different outgoing viewing key and Tearoff would not find it (inferred from the protocol,
 not tested).
 
-The page talks to Noir Wallet through the official `@noir-wallet/sdk`. It does not use the
-`zcash-wallet-adapter` package that the track page links to.
+The page talks to Noir Wallet through the official `@noir-wallet/sdk`, not the
+`zcash-wallet-adapter` package linked from the track page: the receipt needs the payer's viewing key,
+the SDK offers `exportViewingKey()`, and the adapter's Noir source had no such method when checked on
+24 December 2026.
 
 ## What has actually been run
 
@@ -65,7 +90,7 @@ The page talks to Noir Wallet through the official `@noir-wallet/sdk`. It does n
 | Real shielded (Ironwood) payment on Zcash testnet with the Tearoff memo | done, see `fixtures/payment.json` |
 | Opening that output from its OCK, and re-deriving the OCK from the payer's viewing key | tested (`test/core.test.mjs`) |
 | Pool rules, one claim per output, BAS record, resumable deploy | tested on a **local fork** of BSC testnet with the real BAS contract (`test/pool.test.mjs`) |
-| The page: two browsers, empty input, static hosting without a deployment | tested in headless Chrome (`test/ui.test.mjs`) |
+| The page: one-button flow on the fork and on the public deployment, two browsers, empty input | tested in headless Chrome (`test/ui.test.mjs`) |
 | Noir Wallet buttons (`@noir-wallet/sdk`: pay, viewing key export, BNB address) | pay: **not tested**; export and address: **mock provider only** |
 | Noir Wallet extension, including whether its exported key opens a Noir-sent payment | **not tested** |
 | Deployment to public BSC testnet | **done** on 24 December 2026: pool [`0xe7890Ed408b73A34518b813704dAccB866eC122f`](https://testnet.bscscan.com/address/0xe7890Ed408b73A34518b813704dAccB866eC122f), reimbursement of the example payment [`0x1dd303c3…`](https://testnet.bscscan.com/tx/0x1dd303c3511e9463ace3a5837f265948b94abfd2ecef2111d044b1f4b8161128). The same payment cannot be claimed again |
