@@ -15,6 +15,7 @@
     "deploy": "node scripts/deploy.mjs"
   },
   "dependencies": {
+    "@noble/hashes": "1.8.0",
     "@noir-wallet/sdk": "2.2.0",
     "viem": "2.58.15"
   },

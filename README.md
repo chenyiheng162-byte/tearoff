@@ -97,17 +97,18 @@ the SDK offers `exportViewingKey()`, and the adapter's Noir source had no such m
 |---|---|
 | Second source | A full node run by another operator (Tatum's public Zcash testnet gateway, JSON-RPC) has the txid in the same block, with the same block hash as the lightwalletd's compact block. |
 | Header re-hashed | The browser double-SHA-256s the raw header to get that block hash, rebuilds the txid Merkle root from the block's txid list and compares it with the header's. |
-| Depth | Confirmations reported by the full node (`minConfirmations` in `web/config.json`, 1 for this demo). |
+| Proof of work | The browser verifies the block's Equihash (200, 9) solution (`web/equihash.js`) and that the hash is within the header's target, which must not be easier than testnet allows. |
+| Depth | Confirmations reported by the full node. At least 10 (`minConfirmations` in `web/config.json`), the number [ZIP 315](https://zips.z.cash/zip-0315) recommends before relying on funds from someone else; about 13 minutes. |
 | Disclosed output | The note commitment (`cmx`) listed at that output position in the block is in the transaction bytes, and the key stops opening the output if one bit of it is changed. |
 
 **Check it yourself, without this page** under the checks shows the block hash, Merkle root, `cmx`
-and two `curl` commands. From a checkout, `npm run verify -- <receipt>` (default: the example) runs the
-same four checks in Node and then asks the BNB testnet pool whether the receipt was already paid.
+and two `curl` commands that print the same values from the full node. From a checkout, `npm run verify -- <receipt>` (default: the example) runs the
+same five checks in Node and then asks the BNB testnet pool whether the receipt was already paid.
 For a paid receipt the page also shows that the BNB record is later than the Zcash block.
 
-Not checked: the Equihash solution, or that this block is on the chain with the most work. Zcash
-testnet runs at minimum difficulty, so proof of work says little there; before real use a treasurer
-should run their own node. The public full node allows about 5 calls a minute without an account and
+Not checked: that this block is on the chain with the most work, or the zero-knowledge proofs inside it.
+Testnet allows very easy blocks, so its proof of work costs far less to fake than mainnet's; before real
+use a treasurer should run their own node. The public full node allows about 5 calls a minute without an account and
 each block takes 2, so a batch spanning many blocks can show "Not checked"; try again after a minute.
 
 ## What has actually been run
@@ -116,7 +117,7 @@ each block takes 2, so a batch spanning many blocks can show "Not checked"; try 
 |---|---|
 | Real shielded (Ironwood) payment on Zcash testnet with the Tearoff memo | done, see `fixtures/payment.json` |
 | Opening that output from its OCK, and re-deriving the OCK from the payer's viewing key | tested (`test/core.test.mjs`) |
-| The four chain checks, on the real block 4778785 | run live against both public sources (page in headless Chrome, and `npm run verify`); tampered answers are tested offline against saved real answers (`test/onchain.test.mjs`). The page tests replay the saved full-node answers because of its rate limit |
+| The five chain checks, on the real block 4778785 | run live against both public sources (page in headless Chrome, and `npm run verify`); tampered answers are tested offline against saved real answers (`test/onchain.test.mjs`). The page tests replay the saved full-node answers because of its rate limit |
 | Pool rules, one claim per output, BAS record, resumable deploy | tested on a **local fork** of BSC testnet with the real BAS contract (`test/pool.test.mjs`) |
 | The page: one-button flow on the fork and on the public deployment, second claim refused by the public pool (simulated with `eth_call`, nothing sent), two browsers, empty input | tested in headless Chrome (`test/ui.test.mjs`) |
 | Batch check of receipts and CSV export (at most 50 lines) | tested: splitting, duplicates, totals and CSV escaping (`test/core.test.mjs`); three receipts, one repeated and one broken, on a local fork in headless Chrome (`test/ui.test.mjs`) |

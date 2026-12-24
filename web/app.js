@@ -220,8 +220,11 @@ function showHandCheck(receipt, facts) {
     ['Confirmations', String(facts.confirmations)], ['Merkle root', facts.merkleRoot],
     [`Output ${receipt.index} (${receipt.pool}) commitment cmx`, facts.cmx], ['Ephemeral key', facts.epk],
   ].flatMap(([k, v]) => [el('dt', { textContent: k }), el('dd', { textContent: v ?? '(not found)' })]))
-  $('handCmds').textContent = [call('getblock', [String(facts.height), 1]), call('getrawtransaction', [receipt.txid, 0])].join('\n\n')
-  $('hand').hidden = false
+  $('handCmds').textContent = [
+    `${call('getblock', [String(facts.height), 1])} | grep -oE '"(hash|confirmations)": ?[^,]+'`,
+    `${call('getrawtransaction', [receipt.txid, 1])} | grep -oE '"(blockhash|cmx)": ?"[0-9a-f]+"'`,
+  ].join('\n\n')
+  $('handCheck').hidden = false
 }
 
 /** Reads the BAS record of an already paid output and checks it against what this receipt opens. */
@@ -315,7 +318,7 @@ async function openReceipt() {
   $('pay').textContent = 'Reimburse'
   $('payResult').replaceChildren()
   $('seen').hidden = true
-  $('hand').hidden = true
+  $('handCheck').hidden = true
   try {
     if (!$('receipt').value.trim()) throw new Error('Paste a receipt first, or press the example button at the top.')
     const receipt = decodeReceipt($('receipt').value)
@@ -446,12 +449,12 @@ async function tour(example) {
     await openReceipt()
     if (!current?.result.ok) throw new Error('a treasurer check failed; see the list under step 2')
     const { opened, result, paid, raw, receipt, rows, facts } = current
-    const second = rows.filter((r) => ['node', 'header', 'depth', 'output', 'onchain'].includes(r.id))
+    const second = rows.filter((r) => ['node', 'header', 'work', 'depth', 'output', 'onchain'].includes(r.id))
     if (second.some((r) => !r.ok && !r.unavailable)) throw new Error('the chain check failed; see the list under step 2')
     step(`Treasurer: that receipt opens ${zec(opened.zatoshi)} TAZ to ${result.merchant.label}; the memo names this pool and the payee.`)
 
     step(second.every((r) => r.ok)
-      ? `Zcash: a second operator's full node has it in block ${facts.height}, ${facts.confirmations} deep; this browser re-hashed the header and matched the output commitment.`
+      ? `Zcash: a second operator's full node has it in block ${facts.height}, ${facts.confirmations} deep; this browser re-hashed the header, checked its proof of work and matched the output commitment.`
       : 'Zcash: the second source could not be asked just now (public rate limit), so this run is not cross-checked.')
 
     if (!deployment) step('BNB Chain: no pool is deployed for this page, so there is nothing to compare.')

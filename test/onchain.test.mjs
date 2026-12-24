@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { loadCore } from '../web/core.js'
 import { hexToBytes, parseCompactBlock } from '../web/lightwalletd.js'
+import { validSolution } from '../web/equihash.js'
 import { crossCheck, headerFields, headerHash, meetsTarget, merkleRoot } from '../web/onchain.js'
 import { decodeReceipt } from '../web/protocol.js'
 
@@ -28,11 +29,29 @@ test('header hash and txid Merkle root are recomputed from the real block', asyn
   assert.equal(await merkleRoot(node.txids), fields.merkleRoot)
   assert.ok(meetsTarget(node.hash, fields.bits))
   assert.ok(!meetsTarget('f'.repeat(64), fields.bits))
+  assert.ok(!meetsTarget(node.hash, 0x207fffff), 'a target easier than testnet allows is refused')
 })
 
-test('the real payment passes all four rows', async () => {
+test('the real Equihash solution is accepted; any change to header or solution is refused', () => {
+  const header = hexToBytes(node.header)
+  assert.equal(header.length, 1487)
+  assert.ok(validSolution(header))
+  for (const at of [0, 50, 100, 139, 141, 143, 700, 1486]) {
+    const bad = header.slice()
+    bad[at] ^= 1
+    assert.ok(!validSolution(bad), `byte ${at}`)
+  }
+  assert.ok(!validSolution(header.slice(0, -1)))
+  // The same indices in another order: swap the two 672-byte halves (256 indices of 21 bits each).
+  const swapped = header.slice()
+  swapped.set(header.slice(815, 1487), 143)
+  swapped.set(header.slice(143, 815), 815)
+  assert.ok(!validSolution(swapped))
+})
+
+test('the real payment passes all five rows', async () => {
   const out = await check()
-  assert.deepEqual(out.rows.map((x) => x.id), ['node', 'header', 'depth', 'output'])
+  assert.deepEqual(out.rows.map((x) => x.id), ['node', 'header', 'work', 'depth', 'output'])
   assert.ok(out.ok)
   assert.equal(out.facts.cmx, compact.txs.find((t) => t.txid === fx.txid)[r.pool][r.index].cmx)
 })
@@ -40,7 +59,7 @@ test('the real payment passes all four rows', async () => {
 test('a forged answer from either source is caught', async () => {
   const other = { ...compact, hash: flip(compact.hash, 10) }
   assert.deepEqual(await failed({ compact: other }), ['node', 'header'])
-  assert.deepEqual(await failed({ node: { ...node, header: flip(node.header, 300) } }), ['header'])
+  assert.deepEqual(await failed({ node: { ...node, header: flip(node.header, 300) } }), ['header', 'work'])
   assert.deepEqual(await failed({ node: { ...node, txids: [node.txids[0]] } }), ['node', 'header'])
   assert.deepEqual(await failed({ node: { ...node, txids: [flip(node.txids[0], 0), node.txids[1]] } }), ['header'])
 })

@@ -58,8 +58,8 @@ test('static page without a deployment: the real receipt is checked, not rejecte
     await page.click('#example')
     await page.waitForSelector('#seen:not([hidden])', { timeout: 120000 })
     assert.equal((await page.$$('#checks li.bad')).length, 0)
-    assert.equal((await page.$$('#checks li.ok')).length, 7)
-    assert.match(await text(page, '#hand'), /Check it yourself/)
+    assert.equal((await page.$$('#checks li.ok')).length, 8)
+    assert.match(await text(page, '#handCheck'), /Check it yourself/)
     assert.match(await text(page, '#checks li.na'), /no pool is deployed/)
     assert.equal(await page.$eval('#pay', (b) => b.disabled), true)
   } finally {
@@ -93,7 +93,10 @@ test('one button runs the whole flow', async () => {
   await page.click('#tour')
   await page.waitForSelector('#steps[data-done]', { timeout: 120000 })
   assert.equal((await page.$$('#steps li')).length, 6)
-  assert.match(await text(page, '#steps'), /re-hashed the header and matched the output commitment/)
+  assert.match(await text(page, '#steps'), /re-hashed the header, checked its proof of work and matched the output commitment/)
+  // The panel must also open after this button, which first puts a "Hand it to the treasurer" button on the page.
+  assert.equal(await page.$eval('#handCheck', (n) => n.hidden), false)
+  assert.ok((await page.$eval('#handFacts', (n) => n.textContent)).includes(saved.node.hash))
   assert.match(await text(page, '#order'), /^ok: Zcash block/)
   assert.equal((await page.$$('#steps li.bad')).length, 0)
   assert.match(await text(page, '#steps'), /local fork already reimbursed/)
