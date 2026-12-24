@@ -18,8 +18,13 @@ npm ci
 npm run demo        # forks BSC testnet locally, deploys the pool, serves http://127.0.0.1:4173
 ```
 
-Open the page, press **Load a real testnet example**, then **Reimburse**. Press it again: refused.
-Press **Change one character of the key**: nothing opens.
+Open the page and press **Check a real Zcash testnet payment**, then **Reimburse**. Open the same
+page in another browser and check the payment again: it shows **Already reimbursed**, with the BAS
+record checked against the receipt. **Change one character of the key**: nothing opens.
+
+To try the contributor's side, press **Fill in the throwaway example key**, then **Tear off the
+receipt**. That is the viewing key of the disposable testnet wallet that made the payment (a viewing
+key, not a spending key), published for this purpose.
 
 The demo acts as the published treasurer address on the fork (no key needed), so the pool gets the
 exact address that the real Zcash memo names.
@@ -34,33 +39,48 @@ block 4778785.
    `tearoff1:97:<pool>:<payee>`.
 2. In the browser, their viewing key derives the outgoing cipher key (OCK) of that one output
    (`orchard` crate, `derive_ock`). The receipt is `tearoff1.<txid>.<pool>.<output>.<ock>`.
-   The viewing key is not sent anywhere.
+   The viewing key comes from **Tear off with Noir Wallet** (`zcash.exportViewingKey()`) or is pasted.
+   It can see the whole account; the page uses it for this derivation and does not store or send it.
 3. The treasurer's browser downloads the transaction from a public lightwalletd (gRPC-web),
    recomputes the txid, opens the output (`try_output_recovery_with_ock`) and checks: mined,
    listed merchant, memo names this pool, within the cap.
-4. `TearoffPool.reimburse` pays a demo stablecoin to the payee named in the memo, writes a record to
-   the **BNB Attestation Service** and refuses a second claim for the same output. The claim key is an
-   HMAC under a treasurer secret, so BNB Chain observers cannot look up the Zcash transaction.
+4. `TearoffPool.reimburse` pays a demo stablecoin to the payee named in the memo and writes a record
+   to the **BNB Attestation Service**: claim key, payee, tUSD amount and a commitment to the ZEC
+   amount and merchant, salted with the OCK.
+5. The claim key is `SHA-256(ock, txid, pool, output)`, so every treasurer client derives the same one
+   and the pool refuses a second claim. Anyone holding the receipt can read the record back and
+   check it; the page also lists the pool's ledger from BAS.
+
+The paying account must spend from its **Orchard/Ironwood** balance. A payment funded from Sapling
+would use a different outgoing viewing key and Tearoff would not find it (inferred from the protocol,
+not tested).
 
 ## What has actually been run
 
 | Piece | Status |
 |---|---|
 | Real shielded (Ironwood) payment on Zcash testnet with the Tearoff memo | done, see `fixtures/payment.json` |
-| Opening that output from its OCK with the WebAssembly core | tested (`test/core.test.mjs`) |
-| Pool rules and BAS attestation | tested on a **local fork** of BSC testnet with the real BAS contract (`test/pool.test.mjs`) |
+| Opening that output from its OCK, and re-deriving the OCK from the payer's viewing key | tested (`test/core.test.mjs`) |
+| Pool rules, one claim per output, BAS record, resumable deploy | tested on a **local fork** of BSC testnet with the real BAS contract (`test/pool.test.mjs`) |
+| The page: two browsers, empty input, static hosting without a deployment | tested in headless Chrome (`test/ui.test.mjs`) |
+| Noir Wallet buttons (`@noir-wallet/sdk`: pay, viewing key export, BNB address) | pay: **not tested**; export and address: **mock provider only** |
+| Noir Wallet extension, including whether its exported key opens a Noir-sent payment | **not tested** |
 | Deployment to public BSC testnet | **not done** (no tBNB); `npm run deploy` does it once the printed address is funded |
-| Noir Wallet "Pay" button (`@noir-wallet/sdk`) | **not tested** against the extension |
-| Viewing key exported from Noir Wallet opening a Noir-sent payment | **not tested** |
 
 ```bash
-npm test
+npm test            # core and pool
+npm run test:ui     # page; needs Google Chrome
 ```
 
 ## Limits
 
-- The BNB contract does **not** verify Zcash. The treasurer, who is spending the money, is the verifier.
-- Public on BNB Chain: payee, amount (so the ZEC amount at the fixed rate) and a merchant hash.
+- The BNB contract does **not** verify Zcash, and does not check the merchant list. The treasurer,
+  who is spending the money, is the verifier.
+- "Claimed once" holds for clients that derive the claim key as above. A treasurer who passes a
+  made-up key can pay again, as they could with any transfer; the commitment then gives them away
+  to anyone holding the receipt.
+- Public on BNB Chain: payee, tUSD amount (so, at the fixed rate, the ZEC amount) and time.
+  Merchant, memo and Zcash txid are not published.
 - "Mined" is what the lightwalletd server reports; a treasurer who distrusts it should run their own.
 - An OCK that opens an output shows the holder has the sender's view of it, not who they are.
 - A payer and merchant who collude (kickback) are not detected. The demo rate and tUSD are fake.
@@ -71,7 +91,7 @@ Disclosing one output with an outgoing cipher key is part of the Zcash protocol 
 built on it, for example [Glasspane](https://github.com/dolepee/glasspane),
 [quittance](https://github.com/RaYYeR220/quittance) and [zceipt](https://github.com/danielAsaboro/zceipt).
 No code from them is used. Tearoff's part is the reimbursement: binding the payment to a BNB Chain
-payee, pool rules, one-time claims and an attestation.
+payee, pool rules, one-time claims and an attestation that can be checked against the receipt.
 
 ## Rebuilding
 
@@ -87,7 +107,10 @@ The wallet is throwaway and lives outside the repository.
 
 ## Deploy the page
 
-`web/` is static: copy it to any static host. Without a deployment file it opens receipts but cannot
-pay; after `npm run deploy` it pays on BSC testnet with the treasurer's browser wallet.
+`web/` is static: copy it to any static host. Without a deployment file it opens and checks receipts
+but cannot pay. `npm run deploy` deploys to BSC testnet, makes the one real reimbursement for the
+example payment and writes both into `web/deployment.testnet.json`; the hosted page then shows that
+payment as reimbursed, with the BscScan transaction and the matching BAS record. Only the pool's
+treasurer can pay further receipts. It is safe to run again if it stops half way.
 
 MIT licence.

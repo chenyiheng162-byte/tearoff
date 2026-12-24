@@ -1,9 +1,11 @@
-// Deploy to the public BSC testnet. Needs a little tBNB on the throwaway deployer address.
+// Deploy to the public BSC testnet, then make the one real reimbursement for the example payment.
+// Needs a little tBNB on the throwaway deployer address. Safe to run again after a failure.
 //   node scripts/deploy.mjs            -> writes web/deployment.testnet.json
-import { readFileSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createPublicClient, http, formatEther } from 'viem'
 import { ROOT, TESTNET_RPC, chainFor, deploy, deployer } from './chain.mjs'
+import { reimburseExample } from './reimburse.mjs'
 
 const account = deployer()
 const pub = createPublicClient({ chain: chainFor(TESTNET_RPC), transport: http(TESTNET_RPC) })
@@ -13,7 +15,10 @@ if (balance === 0n) {
   console.log('No tBNB yet. Send about 0.02 tBNB to that address, then run this again.')
   process.exit(2)
 }
-const { merchants } = JSON.parse(readFileSync(join(ROOT, 'web/config.json'), 'utf8'))
-const d = await deploy({ rpc: TESTNET_RPC, account, merchants })
-writeFileSync(join(ROOT, 'web/deployment.testnet.json'), JSON.stringify(d, null, 2) + '\n')
+const file = join(ROOT, 'web/deployment.testnet.json')
+const save = (d) => writeFileSync(file, JSON.stringify(d, null, 2) + '\n')
+const d = await deploy({ rpc: TESTNET_RPC, account })
+save(d)
+d.reimbursement = await reimburseExample({ rpc: TESTNET_RPC, account, deployment: d })
+save(d)
 console.log(d)

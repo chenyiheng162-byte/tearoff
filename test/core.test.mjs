@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { loadCore } from '../web/core.js'
-import { decodeReceipt, parseMemo } from '../web/protocol.js'
+import { decodeReceipt, encodeReceipt, parseMemo } from '../web/protocol.js'
 
 const read = (p) => readFileSync(new URL(p, import.meta.url))
 const fx = JSON.parse(read('../fixtures/payment.json'))
@@ -48,4 +48,11 @@ test('mainnet or garbage input is refused', () => {
   assert.throws(() => open({ pool: 'sapling' }))
   assert.throws(() => core({ op: 'open', tx: '00', pool: 'ironwood', index: 0, ock: r.ock }), /cannot parse/)
   assert.throws(() => core({ op: 'disclose', tx: fx.raw, ufvk: 'uview1notatestkey' }), /viewing key|testnet/)
+})
+
+test('the published throwaway viewing key re-derives the example receipt (the payer path)', () => {
+  const example = JSON.parse(read('../web/example.json'))
+  const { outputs } = core({ op: 'disclose', tx: fx.raw, ufvk: example.ufvk })
+  const [paid] = outputs.filter((o) => !o.change)
+  assert.equal(example.receipt, encodeReceipt({ txid: example.txid, ...paid }))
 })

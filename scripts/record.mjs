@@ -7,11 +7,12 @@ import puppeteer from 'puppeteer-core'
 import ffmpeg from '@ffmpeg-installer/ffmpeg'
 import { ROOT } from './chain.mjs'
 import { startDemo } from './demo.mjs'
-import { HOME, CHROME } from './testnet/session.mjs'
+import { CHROME } from './testnet/session.mjs'
+import { noirMock } from '../test/noir-mock.mjs'
 import { decodeReceipt, parseMemo } from '../web/protocol.js'
 
 const fx = JSON.parse(readFileSync(join(ROOT, 'fixtures/payment.json'), 'utf8'))
-const ufvk = readFileSync(join(HOME, 'payer.ufvk'), 'utf8').trim()
+const { ufvk } = JSON.parse(readFileSync(join(ROOT, 'web/example.json'), 'utf8'))
 const payee = parseMemo(fx.memo).payee
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const frameDir = join(ROOT, 'video/frames')
@@ -24,17 +25,15 @@ const browser = await puppeteer.launch({ executablePath: CHROME, headless: true,
 try {
   const page = await browser.newPage()
   await page.setViewport({ width: 1280, height: 800 })
+  await page.evaluateOnNewDocument(noirMock, { ufvk, payee })
   await page.goto(demo.url)
   await page.waitForSelector('body[data-ready]')
+  // The page scrolls above a caption bar, so captions never cover it.
+  await page.addStyleTag({ content: 'html{overflow:hidden}body{height:690px;overflow:auto}#caption{position:fixed;left:0;right:0;bottom:0;height:110px;display:flex;align-items:center;justify-content:center;background:#141310;color:#fff;font:600 21px/1.35 system-ui;padding:0 60px;text-align:center}' })
 
   const caption = async (text, ms = 4000) => {
     await page.evaluate((t) => {
-      let c = document.getElementById('caption')
-      if (!c) {
-        c = document.body.appendChild(document.createElement('div'))
-        c.id = 'caption'
-        c.style.cssText = 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);max-width:1000px;width:max-content;background:rgba(20,19,16,.93);color:#fff;font:600 21px/1.35 system-ui;padding:12px 20px;border-radius:10px;text-align:center;z-index:9'
-      }
+      const c = document.getElementById('caption') ?? document.documentElement.appendChild(Object.assign(document.createElement('div'), { id: 'caption' }))
       c.textContent = t
     }, text)
     await sleep(ms)
@@ -55,44 +54,44 @@ try {
   await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 90, everyNthFrame: 1 })
 
   await caption('Tearoff: you paid for something in shielded ZEC. Get paid back on BNB Chain.', 4500)
-  await caption('Today you send a screenshot (easy to fake) or a viewing key (exposes everything).', 5000)
-  await caption('Real Zcash testnet payment. BNB side here: a local fork of BSC testnet, with the real BNB Attestation Service.', 6000)
+  await caption('A screenshot is easy to fake. A viewing key shows everything. Tearoff shows one payment.', 5000)
+  await caption('Real Zcash testnet payment. BNB side here: a local fork of BSC testnet with the real BNB Attestation Service.', 6000)
   await show('#payee')
-  await page.type('#payee', payee, { delay: 12 })
-  await caption('1. The contributor pays the merchant with a memo that names the pool and their BNB address.', 5500)
+  await page.click('#noirPayee')
+  await caption('SIMULATED Noir Wallet (a mock provider, not the extension): it fills in the BNB address.', 5500)
   await show('#txid')
   await page.type('#txid', fx.txid, { delay: 6 })
-  await page.type('#ufvk', ufvk, { delay: 0 })
-  await caption('The viewing key stays in this browser. It is used once, to derive the key of one output.', 4500)
-  await page.click('#tear')
+  await caption('1. The contributor paid the merchant with that memo. Now: "Tear off with Noir Wallet".', 4500)
+  await page.click('#tearNoir')
   await page.waitForSelector('#receiptOut', { timeout: 60000 })
   await show('#receiptOut')
-  await caption('The receipt is torn off: transaction id, output number, and that output\'s key. Nothing else.', 5500)
-  await page.click('#receipts button:nth-of-type(2)')
+  await caption('SIMULATED wallet export. The viewing key is used once, in the browser, to derive one output\'s key.', 6000)
+  await page.click('#hand')
   await page.waitForSelector('#seen:not([hidden])', { timeout: 60000 })
   await show('#checks', 'start')
   await caption('2. The treasurer\'s browser downloads the transaction, recomputes its txid and opens that one output.', 6000)
   await show('#seen')
-  await caption('The treasurer sees one amount, one merchant, one memo. Not the balance, not the history.', 5500)
+  await caption('One amount, one merchant, one memo. Not the balance, not the history.', 5000)
   await show('#pay')
   await page.click('#pay')
-  await page.waitForSelector('#payResult dl', { timeout: 150000 }).catch(async (e) => {
-    console.error(await page.evaluate(() => [document.querySelector('#pay').disabled, document.querySelector('#payResult').innerText, document.querySelector('#checks').innerText]))
-    throw e
-  })
+  await page.waitForSelector('#payResult dl', { timeout: 150000 })
   await show('#payResult')
-  await caption('3. Reimbursed: tUSD (a valueless demo token) to the address in the memo, plus a BAS attestation.', 6500)
-  await page.click('#pay')
-  await page.waitForSelector('#payResult .bad', { timeout: 60000 })
-  await show('#payResult')
-  await caption('Claim the same payment again: the pool refuses it.', 4500)
+  await caption('3. Reimbursed: tUSD (a valueless demo token) to the address in the memo, plus a BAS record.', 6000)
+  await show('#open')
+  await page.click('#open')
+  await page.waitForSelector('#recordMatch', { timeout: 60000 })
+  await show('#recordMatch')
+  await caption('Open the same receipt again, in any browser: already paid. The BAS record matches the receipt.', 6000)
+  await show('#ledger')
+  await caption('The pool ledger is read back from BAS. No merchant, memo or transaction id is published.', 5500)
   await show('#flip')
   await page.click('#flip')
   await page.waitForSelector('#checks li.bad', { timeout: 60000 })
+  await show('#checks')
   await caption('Change one character of the key: nothing opens.', 4500)
   await show('header')
-  await caption('Limits: the contract cannot verify Zcash (the treasurer does). Payee and amount are public on BNB Chain.', 6000)
-  await caption('Testnet only. The Noir Wallet button is not tested against the extension. Built with AI assistance.', 5500)
+  await caption('Limits: the contract cannot verify Zcash (the treasurer does). Payee and token amount are public.', 6000)
+  await caption('Testnet only. The Noir Wallet extension was not tested. Built with AI assistance.', 5500)
   await cdp.send('Page.stopScreencast')
 
   const end = Date.now() / 1000

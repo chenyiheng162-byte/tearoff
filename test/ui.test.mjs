@@ -1,0 +1,109 @@
+// The page in headless Chrome: real Zcash testnet data, a local BSC testnet fork, a MOCK Noir Wallet.
+// Needs Google Chrome and network access.  npm run test:ui
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync, existsSync } from 'node:fs'
+import puppeteer from 'puppeteer-core'
+import { startDemo } from '../scripts/demo.mjs'
+import { serve } from '../scripts/serve.mjs'
+import { CHROME } from '../scripts/testnet/session.mjs'
+import { parseMemo } from '../web/protocol.js'
+import { noirMock } from './noir-mock.mjs'
+
+const read = (p) => JSON.parse(readFileSync(new URL(p, import.meta.url)))
+const example = read('../web/example.json')
+const fx = read('../fixtures/payment.json')
+const payee = parseMemo(fx.memo).payee
+let browser, demo
+
+before(async () => { browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--mute-audio'] }) })
+after(async () => { await browser?.close(); demo?.stop() })
+
+/** A page in its own browser context: separate storage, like another browser. */
+async function open(url, mock) {
+  const page = await (await browser.createBrowserContext()).newPage()
+  if (mock) await page.evaluateOnNewDocument(noirMock, mock)
+  await page.goto(url)
+  await page.waitForSelector('body[data-ready]')
+  return page
+}
+const text = (page, sel) => page.$eval(sel, (n) => n.innerText)
+const waitText = (page, sel, pattern) => page.waitForFunction(
+  (s, p) => new RegExp(p).test(document.querySelector(s).innerText), { timeout: 120000 }, sel, pattern.source)
+
+test('static page without a deployment: the real receipt is checked, not rejected', { skip: existsSync(new URL('../web/deployment.testnet.json', import.meta.url)) }, async () => {
+  const web = await serve(4177)
+  try {
+    const page = await open(web.url)
+    await page.click('#example')
+    await page.waitForSelector('#seen:not([hidden])', { timeout: 120000 })
+    assert.equal((await page.$$('#checks li.bad')).length, 0)
+    assert.equal((await page.$$('#checks li.ok')).length, 3)
+    assert.match(await text(page, '#checks li.na'), /no pool is deployed/)
+    assert.equal(await page.$eval('#pay', (b) => b.disabled), true)
+  } finally {
+    web.stop()
+  }
+})
+
+test('one reimbursement across two browsers; the second one reads the BAS record', async () => {
+  demo = await startDemo({ rpcPort: 8548, webPort: 4176 })
+  const first = await open(demo.url)
+  const second = await open(demo.url)
+  for (const page of [first, second]) {
+    await page.click('#example')
+    await page.waitForSelector('#pay:not([disabled])', { timeout: 120000 })
+  }
+  await first.click('#pay')
+  await waitText(first, '#payResult', /Reimbursed once/)
+  await second.click('#pay') // opened before the payment, so its button was still live
+  await waitText(second, '#payResult', /Refused: .*AlreadyClaimed/)
+
+  const third = await open(demo.url)
+  await third.click('#example')
+  await third.waitForSelector('#recordMatch', { timeout: 120000 })
+  assert.match(await text(third, '#recordMatch'), /^yes: 0\.4 tUSD/)
+  assert.equal(await third.$eval('#pay', (b) => b.disabled), true)
+  await waitText(third, '#ledgerHead', /1 reimbursement/)
+})
+
+test('empty input gets a plain sentence', async () => {
+  const page = await open(demo.url)
+  await page.click('#tear')
+  await waitText(page, '#receipts', /64-character/)
+  await page.type('#txid', fx.txid)
+  await page.click('#tear')
+  await waitText(page, '#receipts', /Enter the viewing key/)
+  await page.click('#open')
+  await waitText(page, '#checks', /Paste a receipt first/)
+  await page.click('#tearNoir')
+  await waitText(page, '#receipts', /Noir Wallet is not installed/)
+})
+
+test('Noir adapter against a mock: payee address, viewing key export, same receipt', async () => {
+  const page = await open(demo.url, { ufvk: example.ufvk, payee })
+  await page.click('#noirPayee')
+  await page.waitForFunction(() => document.querySelector('#memo').textContent.startsWith('tearoff1:'))
+  assert.equal(await text(page, '#memo'), fx.memo)
+  await page.type('#txid', fx.txid)
+  await page.click('#tearNoir')
+  await page.waitForSelector('#receiptOut', { timeout: 120000 })
+  assert.equal(await page.$eval('#receiptOut', (n) => n.value), fx.receipt)
+  assert.deepEqual(await page.evaluate(() => window.noirCalls), ['eth_requestAccounts', 'zcash_requestAccounts', 'zcash_exportViewingKey'])
+})
+
+test('Noir adapter refuses a mainnet wallet before asking for its key', async () => {
+  const page = await open(demo.url, { ufvk: example.ufvk, payee, shielded: 'u1mainnet' })
+  await page.type('#txid', fx.txid)
+  await page.click('#tearNoir')
+  await waitText(page, '#receipts', /Testnet Mode/)
+  assert.ok(!(await page.evaluate(() => window.noirCalls)).includes('zcash_exportViewingKey'))
+})
+
+test('the example key button fills step 1', async () => {
+  const page = await open(demo.url)
+  await page.click('#exampleKey')
+  await page.click('#tear')
+  await page.waitForSelector('#receiptOut', { timeout: 120000 })
+  assert.equal(await page.$eval('#receiptOut', (n) => n.value), fx.receipt)
+})

@@ -1,14 +1,15 @@
 // One command: fork BSC testnet locally, deploy the pool, serve the page.
-import { writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { writeFileSync, readFileSync, rmSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { ROOT, startFork, deploy } from './chain.mjs'
 import { serve } from './serve.mjs'
 
 export async function startDemo({ rpcPort = 8545, webPort = 4173 } = {}) {
-  const { merchants, demoTreasurer } = JSON.parse(readFileSync(join(ROOT, 'web/config.json'), 'utf8'))
+  const { demoTreasurer } = JSON.parse(readFileSync(join(ROOT, 'web/config.json'), 'utf8'))
   const fork = await startFork(rpcPort)
   try {
-    const d = await deploy({ rpc: fork.rpc, account: demoTreasurer, merchants, local: true })
+    const d = await deploy({ rpc: fork.rpc, account: demoTreasurer, local: true })
     const file = join(ROOT, 'web/deployment.local.json')
     writeFileSync(file, JSON.stringify({ ...d, local: true, rpc: fork.rpc }, null, 2) + '\n')
     const web = await serve(webPort)
@@ -19,7 +20,7 @@ export async function startDemo({ rpcPort = 8545, webPort = 4173 } = {}) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const demo = await startDemo()
   console.log(`pool ${demo.deployment.pool} on a local BSC testnet fork\nopen ${demo.url}   (Ctrl-C to stop)`)
   for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { demo.stop(); process.exit(0) })

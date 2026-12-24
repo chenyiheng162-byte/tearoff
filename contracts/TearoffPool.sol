@@ -25,27 +25,27 @@ interface IBAS {
 /// @title Tearoff reimbursement pool
 /// @notice Pays a contributor back, in a BNB Chain token, for one shielded Zcash payment.
 /// @dev This contract does NOT verify Zcash. The treasurer, who spends the pool's money,
-///      opens the one disclosed output off chain and then calls `reimburse`. The contract
-///      enforces the budget rules: listed merchant, per-claim cap, and one claim per key.
+///      opens the one disclosed output off chain, checks the merchant list there, and then
+///      calls `reimburse`. The contract enforces the per-claim cap and one claim per key.
+///      The ZEC amount and the merchant are not published: only a commitment salted with the
+///      one-output key, which whoever holds the receipt can recompute. The token amount is
+///      public, so at the fixed rate the ZEC amount can still be worked out.
 contract TearoffPool {
-    uint256 private constant ZATOSHI_PER_ZEC = 1e8;
-
     IERC20 public immutable token;
     IBAS public immutable bas;
     bytes32 public immutable schema;
     address public immutable treasurer;
-    /// Token base units paid per 1 ZEC. A fixed pool rate, not a price feed.
+    /// Token base units paid per 1 ZEC. A fixed pool rate, not a price feed; used off chain.
     uint256 public immutable tokensPerZec;
     uint256 public immutable maxPerClaim;
 
-    mapping(bytes32 merchant => bool) public merchantAllowed;
     mapping(bytes32 claimKey => bytes32 attestation) public claimed;
+    /// BAS record ids in order, so anyone can read the ledger without an event indexer.
+    bytes32[] public records;
 
-    event MerchantSet(bytes32 indexed merchant, bool allowed, string label);
     event Reimbursed(bytes32 indexed claimKey, address indexed payee, uint256 amount, bytes32 attestation);
 
     error NotTreasurer();
-    error MerchantNotAllowed();
     error AlreadyClaimed();
     error BadAmount();
     error TransferFailed();
@@ -64,24 +64,18 @@ contract TearoffPool {
         _;
     }
 
-    function setMerchant(bytes32 merchant, bool allowed, string calldata label) external onlyTreasurer {
-        merchantAllowed[merchant] = allowed;
-        emit MerchantSet(merchant, allowed, label);
+    function recordCount() external view returns (uint256) {
+        return records.length;
     }
 
-    function quote(uint64 zatoshi) public view returns (uint256) {
-        return uint256(zatoshi) * tokensPerZec / ZATOSHI_PER_ZEC;
-    }
-
-    /// @param claimKey secret-keyed hash of the Zcash output, so observers cannot link the two chains.
-    function reimburse(bytes32 claimKey, address payee, uint64 zatoshi, bytes32 merchant)
+    /// @param claimKey derived from the Zcash output's one-output key, so each output has one key.
+    /// @param commitment salted hash of (output, ZEC amount, merchant receiver).
+    function reimburse(bytes32 claimKey, address payee, uint256 amount, bytes32 commitment)
         external
         onlyTreasurer
         returns (bytes32 uid)
     {
-        if (!merchantAllowed[merchant]) revert MerchantNotAllowed();
         if (claimed[claimKey] != bytes32(0)) revert AlreadyClaimed();
-        uint256 amount = quote(zatoshi);
         if (amount == 0 || amount > maxPerClaim || payee == address(0)) revert BadAmount();
 
         // Mark before any external call.
@@ -94,12 +88,13 @@ contract TearoffPool {
                     expirationTime: 0,
                     revocable: false,
                     refUID: bytes32(0),
-                    data: abi.encode(claimKey, payee, zatoshi, amount, merchant),
+                    data: abi.encode(claimKey, payee, amount, commitment),
                     value: 0
                 })
             })
         );
         claimed[claimKey] = uid;
+        records.push(uid);
         emit Reimbursed(claimKey, payee, amount, uid);
         if (!token.transfer(payee, amount)) revert TransferFailed();
     }

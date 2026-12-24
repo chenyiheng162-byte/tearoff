@@ -15,7 +15,7 @@ export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const TESTNET_RPC = process.env.BSC_TESTNET_RPC || 'https://bsc-testnet-rpc.publicnode.com'
 // BNB Attestation Service on BSC testnet, as listed in the official bas-contract README.
 export const BAS = '0x6c2270298b1e6046898a322acB3Cbad6F99f7CBD'
-export const SCHEMA = 'bytes32 claimKey,address payee,uint64 zatoshi,uint256 amount,bytes32 merchant'
+export const SCHEMA = 'bytes32 claimKey,address payee,uint256 amount,bytes32 commitment'
 export const TOKENS_PER_ZEC = parseUnits('40', 6) // fixed demo rate, not a market price
 export const MAX_PER_CLAIM = parseUnits('100', 6)
 
@@ -85,12 +85,18 @@ export async function startFork(port = 8545) {
   throw new Error('anvil did not start')
 }
 
-/** Deploys token + pool, registers the BAS schema if needed, funds the pool, lists merchants. */
-export async function deploy({ rpc, account, merchants = [], local = false }) {
+/**
+ * Deploys token + pool, registers the BAS schema if needed and funds the pool. Safe to run again:
+ * the token is always the deployer's nonce 0 and the pool its nonce 1, and a step that is already
+ * on chain is skipped. So a run that stops half way keeps the pool address the Zcash memo names.
+ */
+export async function deploy({ rpc, account, local = false }) {
   const chain = chainFor(rpc)
   const pub = createPublicClient({ chain, transport: http(rpc) })
   const wallet = createWalletClient({ chain, transport: http(rpc), account })
   const treasurer = typeof account === 'string' ? account : account.address
+  const tokenAddress = getContractAddress({ from: treasurer, nonce: 0n })
+  const poolAddress = getContractAddress({ from: treasurer, nonce: 1n })
   if (local) {
     const test = createTestClient({ chain, mode: 'anvil', transport: http(rpc) })
     await test.setBalance({ address: treasurer, value: parseUnits('1', 18) })
@@ -98,8 +104,7 @@ export async function deploy({ rpc, account, merchants = [], local = false }) {
       // Demo without the key: act as the published treasurer at nonce 0, so the pool gets the
       // address that the real Zcash payment names in its memo.
       await test.impersonateAccount({ address: account })
-      for (const nonce of [0n, 1n]) {
-        const at = getContractAddress({ from: account, nonce })
+      for (const at of [tokenAddress, poolAddress]) {
         await test.setCode({ address: at, bytecode: '0x' })
         await test.setNonce({ address: at, nonce: 0 })
       }
@@ -116,27 +121,31 @@ export async function deploy({ rpc, account, merchants = [], local = false }) {
   }
   const send = async (label, address, abi, functionName, args) =>
     wait(label, await wallet.writeContract({ address, abi, functionName, args }))
+  const exists = async (address) => ((await pub.getCode({ address })) ?? '0x') !== '0x'
 
-  const t = await wait('deployToken', await wallet.deployContract({ abi: token.abi, bytecode: token.bytecode }))
-
-  // The pool is deployed second (nonce 1), so its address is known before the Zcash payment is made.
   const zero = '0x0000000000000000000000000000000000000000'
   const uid = keccak256(encodePacked(['string', 'address', 'bool'], [SCHEMA, zero, false]))
-  const p = await wait('deployPool', await wallet.deployContract({
+  const ensure = async (label, nonce, address, request) => {
+    if (await exists(address)) return
+    const next = await pub.getTransactionCount({ address: treasurer })
+    if (next !== nonce) {
+      throw new Error(`${label}: deployer nonce is ${next}, expected ${nonce}; the address in the Zcash memo can no longer be produced`)
+    }
+    await wait(label, await wallet.deployContract(request))
+  }
+  await ensure('deployToken', 0, tokenAddress, { abi: token.abi, bytecode: token.bytecode })
+  await ensure('deployPool', 1, poolAddress, {
     abi: pool.abi, bytecode: pool.bytecode,
-    args: [t.contractAddress, BAS, uid, TOKENS_PER_ZEC, MAX_PER_CLAIM],
-  }))
+    args: [tokenAddress, BAS, uid, TOKENS_PER_ZEC, MAX_PER_CLAIM],
+  })
   const registry = await pub.readContract({ address: BAS, abi: basAbi, functionName: 'getSchemaRegistry' })
   const existing = await pub.readContract({ address: registry, abi: registryAbi, functionName: 'getSchema', args: [uid] })
   if (existing.uid !== uid) await send('registerSchema', registry, registryAbi, 'register', [SCHEMA, zero, false])
-  await send('fundPool', t.contractAddress, token.abi, 'mint', [p.contractAddress, parseUnits('500', 6)])
-  for (const m of merchants) {
-    await send(`allow:${m.label}`, p.contractAddress, pool.abi, 'setMerchant', [merchantHash(m.receiver), true, m.label])
-  }
+  const funds = await pub.readContract({ address: tokenAddress, abi: token.abi, functionName: 'balanceOf', args: [poolAddress] })
+  const paid = await pub.readContract({ address: poolAddress, abi: pool.abi, functionName: 'recordCount' })
+  if (funds === 0n && paid === 0n) await send('fundPool', tokenAddress, token.abi, 'mint', [poolAddress, parseUnits('500', 6)])
   return {
-    chainId: 97, pool: p.contractAddress, token: t.contractAddress, bas: BAS, schema: uid,
-    treasurer, deployBlock: Number(p.blockNumber), txs,
+    chainId: 97, pool: poolAddress, token: tokenAddress, bas: BAS, schema: uid,
+    tokensPerZec: String(TOKENS_PER_ZEC), maxPerClaim: String(MAX_PER_CLAIM), treasurer, txs,
   }
 }
-
-export const merchantHash = (receiverHex) => keccak256(`0x${receiverHex}`)

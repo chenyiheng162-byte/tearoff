@@ -1,23 +1,22 @@
 import {
   createPublicClient, createWalletClient, createTestClient, custom, http, defineChain,
-  formatUnits, parseAbi, BaseError,
+  formatUnits, parseAbi, BaseError, decodeAbiParameters, parseAbiParameters,
 } from 'viem'
 import { getNoirWallet } from '@noir-wallet/sdk'
 import { loadCore } from './core.js'
 import { getTransaction, latestHeight, hexToBytes } from './lightwalletd.js'
-import { checks, claimKey, decodeReceipt, encodeReceipt, memoFor } from './protocol.js'
-import { keccak256 } from 'viem'
+import { checks, claimKey, commitment, decodeReceipt, encodeReceipt, memoFor, quote } from './protocol.js'
 
 const poolAbi = parseAbi([
-  'function reimburse(bytes32 claimKey,address payee,uint64 zatoshi,bytes32 merchant) returns (bytes32)',
-  'function quote(uint64) view returns (uint256)',
-  'function maxPerClaim() view returns (uint256)',
+  'function reimburse(bytes32 claimKey,address payee,uint256 amount,bytes32 commitment) returns (bytes32)',
   'function claimed(bytes32) view returns (bytes32)',
-  'function merchantAllowed(bytes32) view returns (bool)',
-  'function treasurer() view returns (address)',
-  'error NotTreasurer()', 'error MerchantNotAllowed()', 'error AlreadyClaimed()', 'error BadAmount()', 'error TransferFailed()',
+  'function records(uint256) view returns (bytes32)',
+  'function recordCount() view returns (uint256)',
+  'error NotTreasurer()', 'error AlreadyClaimed()', 'error BadAmount()', 'error TransferFailed()',
 ])
 const tokenAbi = parseAbi(['function balanceOf(address) view returns (uint256)'])
+const basAbi = parseAbi(['function getAttestation(bytes32) view returns ((bytes32 uid,bytes32 schema,uint64 time,uint64 expirationTime,uint64 revocationTime,bytes32 refUID,address recipient,address attester,bool revocable,bytes data))'])
+const recordData = parseAbiParameters('bytes32 claimKey,address payee,uint256 amount,bytes32 commitment')
 
 const $ = (id) => document.getElementById(id)
 const el = (tag, props = {}, ...kids) => {
@@ -58,14 +57,24 @@ function memoPreview() {
     ? memoFor(deployment.pool, payee) : 'enter your BNB Chain address'
 }
 
+function noirWallet() {
+  const wallet = getNoirWallet()
+  if (!wallet) throw new Error('Noir Wallet is not installed in this browser. Paste the transaction id and viewing key below instead.')
+  return wallet
+}
+
+async function noirTestnet(wallet) {
+  const account = await wallet.zcash.connect()
+  if (account?.shielded?.startsWith('u1')) throw new Error('Noir Wallet is on mainnet. Switch it to Testnet Mode; this demo is testnet only.')
+}
+
 async function payWithNoir() {
   const out = $('noirStatus')
   try {
-    const wallet = getNoirWallet()
-    if (!wallet) throw new Error('Noir Wallet is not installed in this browser. Use any wallet that can send a shielded memo.')
+    const wallet = noirWallet()
     const memo = $('memo').textContent
     if (!memo.startsWith('tearoff1:')) throw new Error('Enter your BNB Chain address first.')
-    await wallet.zcash.connect()
+    await noirTestnet(wallet)
     const txid = await wallet.zcash.sendTransaction({
       to: config.merchants[0].address, amount: $('amount').value, memo, fundingSource: 'shielded',
     })
@@ -76,15 +85,33 @@ async function payWithNoir() {
   }
 }
 
-async function tearOff() {
+async function payeeFromNoir() {
+  try {
+    const evm = noirWallet().ethereum
+    if (!evm) throw new Error('This Noir Wallet has no BNB Chain account enabled. Type the address instead.')
+    const [account] = await evm.request({ method: 'eth_requestAccounts' })
+    $('payee').value = account
+    memoPreview()
+  } catch (e) {
+    $('noirStatus').textContent = errorText(e)
+  }
+}
+
+/** The viewing key is used for this one derivation and is never stored or sent. */
+async function makeReceipts(ufvkSource) {
   const box = $('receipts')
-  box.replaceChildren(el('p', { textContent: 'Fetching the transaction…' }))
   try {
     const txid = $('txid').value.trim().toLowerCase()
+    if (!/^[0-9a-f]{64}$/.test(txid)) throw new Error('Enter the 64-character Zcash transaction id of your payment.')
+    const ufvk = await ufvkSource()
+    if (!ufvk) throw new Error('Enter the viewing key of the wallet that paid, or load the example key.')
+    box.replaceChildren(el('p', { textContent: 'Fetching the transaction…' }))
     const { raw } = await transaction(txid)
-    const { outputs } = core({ op: 'disclose', tx: raw, ufvk: $('ufvk').value })
+    const { outputs } = core({ op: 'disclose', tx: raw, ufvk })
     const payments = outputs.filter((o) => !o.change)
-    if (!payments.length) throw new Error('This viewing key did not send a payment in that transaction.')
+    if (!payments.length) {
+      throw new Error('This viewing key sent no Orchard or Ironwood payment in that transaction. Pay from a shielded (Orchard/Ironwood) balance.')
+    }
     box.replaceChildren(...payments.map((o) => {
       const receipt = encodeReceipt({ txid, ...o })
       const link = `${location.href.split('#')[0]}#r=${receipt}`
@@ -93,84 +120,136 @@ async function tearOff() {
         el('div', { textContent: `memo: ${o.memo || '(none)'}` }),
         el('textarea', { readOnly: true, rows: 3, value: receipt, id: 'receiptOut' }),
         el('button', { textContent: 'Copy link', onclick: () => navigator.clipboard.writeText(link) }),
-        el('button', { textContent: 'Hand it to the treasurer', onclick: () => { $('receipt').value = receipt; openReceipt() } }),
+        el('button', { id: 'hand', textContent: 'Hand it to the treasurer', onclick: () => { $('receipt').value = receipt; openReceipt() } }),
       )
     }))
   } catch (e) {
     box.replaceChildren(el('p', { className: 'bad', textContent: errorText(e) }))
+  } finally {
+    $('ufvk').value = ''
   }
-  // The viewing key is not kept once the receipt exists.
-  $('ufvk').value = ''
 }
+
+const tearOff = () => makeReceipts(async () => $('ufvk').value.trim())
+const tearOffWithNoir = () => makeReceipts(async () => {
+  const wallet = noirWallet()
+  await noirTestnet(wallet)
+  try {
+    return await wallet.zcash.exportViewingKey()
+  } catch (e) {
+    throw new Error(`Noir Wallet did not give a viewing key (${e.message}). Paste it below instead.`)
+  }
+})
 
 // ---------- 2. treasurer ----------
 
 let current
 
-async function claimSecret(signer) {
-  if (signer.kind === 'wallet') {
-    const signature = await signer.wallet.signMessage({ message: `Tearoff claim-key secret\npool ${deployment.pool}\nchain 97` })
-    return new Uint8Array(await crypto.subtle.digest('SHA-256', hexToBytes(signature.slice(2))))
+const read = (functionName, args = []) => publicClient().readContract({ address: deployment.pool, abi: poolAbi, functionName, args })
+const explorer = (kind, value) => (deployment.local || !value ? el('span', { textContent: value }) :
+  el('a', { href: `https://testnet.bscscan.com/${kind}/${value}`, textContent: value, target: '_blank', rel: 'noopener' }))
+
+async function record(uid) {
+  const a = await publicClient().readContract({ address: deployment.bas, abi: basAbi, functionName: 'getAttestation', args: [uid] })
+  const [key, payee, amount, committed] = decodeAbiParameters(recordData, a.data)
+  return { uid, key, payee, amount, committed, attester: a.attester, schema: a.schema, time: Number(a.time) }
+}
+
+async function showLedger() {
+  if (!deployment) return
+  const list = $('ledger')
+  try {
+    const count = Number(await read('recordCount'))
+    const last = []
+    for (let i = count - 1; i >= 0 && i >= count - 5; i--) last.push(await record(await read('records', [BigInt(i)])))
+    const funds = await publicClient().readContract({ address: deployment.token, abi: tokenAbi, functionName: 'balanceOf', args: [deployment.pool] })
+    $('ledgerHead').textContent = `${count} reimbursement(s) on record. ${formatUnits(funds, 6)} tUSD left in the pool.`
+    list.replaceChildren(...last.map((r) => el('li', {},
+      el('b', { textContent: `${formatUnits(r.amount, 6)} tUSD to ${short(r.payee)}` }),
+      el('span', { textContent: `${new Date(r.time * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC, BAS record ${short(r.uid)}` }))))
+    $('ledgerBox').hidden = false
+  } catch (e) {
+    $('ledgerHead').textContent = `Ledger not reachable: ${errorText(e)}`
+    $('ledgerBox').hidden = false
   }
-  // Local fork only: the node holds no signing key for us, so keep a random secret in this browser.
-  const name = `tearoff-secret-${deployment.pool}-${deployment.deployBlock}`
-  if (!localStorage.getItem(name)) {
-    localStorage.setItem(name, Array.from(crypto.getRandomValues(new Uint8Array(32)), (x) => x.toString(16).padStart(2, '0')).join(''))
-  }
-  return hexToBytes(localStorage.getItem(name))
+}
+
+/** Reads the BAS record of an already paid output and checks it against what this receipt opens. */
+async function showRecord(uid, receipt, opened) {
+  const r = await record(uid)
+  const matches = r.attester.toLowerCase() === deployment.pool.toLowerCase() && r.schema === deployment.schema &&
+    r.key === (await claimKey(receipt)) && r.committed === (await commitment(receipt, opened))
+  const done = deployment.reimbursement?.claimKey === r.key ? deployment.reimbursement.tx : undefined
+  $('payResult').replaceChildren(
+    el('p', { className: 'good', textContent: 'Already reimbursed. The pool will not pay this output again.' }),
+    el('dl', {},
+      el('dt', { textContent: 'BNB Attestation Service record' }), el('dd', {}, r.uid),
+      el('dt', { textContent: 'Record matches this receipt' }),
+      el('dd', { id: 'recordMatch', textContent: matches ? `yes: ${formatUnits(r.amount, 6)} tUSD to ${r.payee}` : 'NO: do not trust this record' }),
+      ...(done ? [el('dt', { textContent: 'Reimbursement transaction' }), el('dd', {}, explorer('tx', done))] : []),
+    ))
 }
 
 async function treasurerSigner() {
   if (deployment.local) {
     const test = createTestClient({ chain: chain(), mode: 'anvil', transport: http() })
     await test.impersonateAccount({ address: deployment.treasurer })
-    return { kind: 'fork', wallet: createWalletClient({ chain: chain(), transport: http(), account: deployment.treasurer }) }
+    return createWalletClient({ chain: chain(), transport: http(), account: deployment.treasurer })
   }
-  if (!window.ethereum) throw new Error('Connect the treasurer wallet (BSC testnet) to reimburse.')
-  const [account] = await window.ethereum.request({ method: 'eth_requestAccounts' })
-  const wallet = createWalletClient({ chain: chain(), transport: custom(window.ethereum), account })
+  const provider = getNoirWallet()?.ethereum ?? window.ethereum
+  if (!provider) throw new Error('Connect the treasurer wallet (BSC testnet) to reimburse.')
+  const [account] = await provider.request({ method: 'eth_requestAccounts' })
+  if (account.toLowerCase() !== deployment.treasurer.toLowerCase()) {
+    throw new Error(`Only the pool treasurer ${short(deployment.treasurer)} can reimburse. You can still verify the receipt and the ledger.`)
+  }
+  const wallet = createWalletClient({ chain: chain(), transport: custom(provider), account })
   await wallet.switchChain({ id: 97 })
-  return { kind: 'wallet', wallet }
+  return wallet
 }
 
 async function openReceipt() {
   const list = $('checks')
   current = undefined
   $('pay').disabled = true
+  $('pay').textContent = 'Reimburse'
   $('payResult').replaceChildren()
   $('seen').hidden = true
-  list.replaceChildren(el('li', { textContent: 'Fetching the transaction…' }))
   try {
+    if (!$('receipt').value.trim()) throw new Error('Paste a receipt first, or press the example button at the top.')
     const receipt = decodeReceipt($('receipt').value)
+    list.replaceChildren(el('li', { textContent: 'Fetching the transaction…' }))
     const tx = await transaction(receipt.txid)
     const opened = core({ op: 'open', tx: tx.raw, pool: receipt.pool, index: receipt.index, ock: receipt.ock })
-    if (!deployment) throw new Error('The output opened, but no pool deployment is configured.')
-    const result = checks({ receipt, opened, height: tx.height, tip: tx.tip, deployment, merchants: config.merchants, minConfirmations: config.minConfirmations })
+    // Without a deployment there is no pool to compare the memo with; that row is marked, not failed.
+    const result = checks({ receipt, opened, height: tx.height, tip: tx.tip, deployment: deployment ?? {}, merchants: config.merchants, minConfirmations: config.minConfirmations })
 
-    let quote
+    let amount, paid
     const rows = [...result.rows]
-    try {
-      const pub = publicClient()
-      const read = (functionName, args = []) => pub.readContract({ address: deployment.pool, abi: poolAbi, functionName, args })
-      const [q, cap, listed] = await Promise.all([
-        read('quote', [BigInt(opened.zatoshi)]), read('maxPerClaim'),
-        read('merchantAllowed', [keccak256(`0x${opened.receiver}`)]),
-      ])
-      quote = q
-      rows.push({ ok: listed && q > 0n && q <= cap, label: 'Within the pool rules on BNB Chain', detail: `${formatUnits(q, 6)} tUSD, cap ${formatUnits(cap, 6)}` })
-    } catch (e) {
-      rows.push({ ok: false, label: 'Within the pool rules on BNB Chain', detail: `pool not reachable: ${errorText(e)}` })
+    if (deployment) {
+      try {
+        amount = quote(opened.zatoshi, deployment.tokensPerZec)
+        const uid = await read('claimed', [await claimKey(receipt)])
+        if (BigInt(uid) > 0n) paid = uid
+        rows.push({ ok: amount > 0n && amount <= BigInt(deployment.maxPerClaim), label: 'Within the pool cap on BNB Chain', detail: `${formatUnits(amount, 6)} tUSD, cap ${formatUnits(BigInt(deployment.maxPerClaim), 6)}` })
+      } catch (e) {
+        rows.push({ ok: false, label: 'Pool on BNB Chain', detail: `not reachable: ${errorText(e)}` })
+      }
     }
 
     list.replaceChildren(...rows.map((r) =>
-      el('li', { className: r.ok ? 'ok' : 'bad' }, el('b', { textContent: r.label }), el('span', { textContent: r.detail }))))
+      el('li', { className: r.ok ? 'ok' : r.na ? 'na' : 'bad' }, el('b', { textContent: r.label }), el('span', { textContent: r.detail }))))
     $('seenAmount').textContent = `${zec(opened.zatoshi)} TAZ`
     $('seenTo').textContent = result.merchant?.label ?? short(opened.address)
     $('seenMemo').textContent = opened.memo || '(none)'
     $('seen').hidden = false
-    current = { receipt, opened, result, quote }
-    $('pay').disabled = !rows.every((r) => r.ok)
-    $('pay').textContent = quote !== undefined ? `Reimburse ${formatUnits(quote, 6)} tUSD` : 'Reimburse'
+    current = { receipt, opened, result, amount }
+    if (paid) {
+      $('pay').textContent = 'Already reimbursed'
+      await showRecord(paid, receipt, opened)
+    } else if (deployment) {
+      $('pay').disabled = !rows.every((r) => r.ok)
+      if (amount !== undefined) $('pay').textContent = `Reimburse ${formatUnits(amount, 6)} tUSD`
+    }
   } catch (e) {
     list.replaceChildren(el('li', { className: 'bad' }, el('b', { textContent: 'Receipt rejected' }), el('span', { textContent: errorText(e) })))
   }
@@ -178,31 +257,34 @@ async function openReceipt() {
 
 async function reimburse() {
   const out = $('payResult')
-  const { receipt, opened, result } = current
+  const { receipt, opened, result, amount } = current
+  $('pay').disabled = true
   try {
     out.replaceChildren(el('p', { textContent: 'Sending…' }))
-    const signer = await treasurerSigner()
+    const wallet = await treasurerSigner()
     const pub = publicClient()
-    const key = await claimKey(await claimSecret(signer), receipt)
-    const args = [key, result.memo.payee, BigInt(opened.zatoshi), keccak256(`0x${opened.receiver}`)]
+    const key = await claimKey(receipt)
+    const args = [key, result.memo.payee, amount, await commitment(receipt, opened)]
     // Simulate first, so a second claim is refused with a reason and costs nothing.
-    await pub.simulateContract({ address: deployment.pool, abi: poolAbi, functionName: 'reimburse', args, account: signer.wallet.account })
-    const hash = await signer.wallet.writeContract({ address: deployment.pool, abi: poolAbi, functionName: 'reimburse', args })
+    await pub.simulateContract({ address: deployment.pool, abi: poolAbi, functionName: 'reimburse', args, account: wallet.account })
+    const hash = await wallet.writeContract({ address: deployment.pool, abi: poolAbi, functionName: 'reimburse', args })
     const rec = await pub.waitForTransactionReceipt({ hash })
     if (rec.status !== 'success') throw new Error('the transaction reverted')
     const [attestation, balance] = await Promise.all([
-      pub.readContract({ address: deployment.pool, abi: poolAbi, functionName: 'claimed', args: [key] }),
+      read('claimed', [key]),
       pub.readContract({ address: deployment.token, abi: tokenAbi, functionName: 'balanceOf', args: [result.memo.payee] }),
     ])
+    $('pay').textContent = 'Already reimbursed'
     out.replaceChildren(
       el('p', { className: 'good', textContent: 'Reimbursed once.' }),
       el('dl', {},
-        el('dt', { textContent: deployment.local ? 'Transaction (local fork)' : 'Transaction' }),
-        el('dd', {}, deployment.local ? hash : el('a', { href: `https://testnet.bscscan.com/tx/${hash}`, textContent: hash, target: '_blank', rel: 'noopener' })),
+        el('dt', { textContent: deployment.local ? 'Transaction (local fork)' : 'Transaction' }), el('dd', {}, explorer('tx', hash)),
         el('dt', { textContent: 'BNB Attestation Service record' }), el('dd', { textContent: attestation }),
         el('dt', { textContent: 'Payee balance' }), el('dd', { textContent: `${formatUnits(balance, 6)} tUSD (valueless demo token)` }),
       ))
+    await showLedger()
   } catch (e) {
+    $('pay').disabled = false
     out.replaceChildren(el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
   }
 }
@@ -211,24 +293,35 @@ async function main() {
   config = await json('config.json')
   deployment = (await json('deployment.local.json')) || (await json('deployment.testnet.json'))
   core = await loadCore('tearoff.wasm')
-  $('mode').textContent = !deployment ? 'No pool deployed: receipts can be opened, not paid.'
+  $('mode').textContent = !deployment ? 'BNB pool not deployed here: receipts can be opened and checked, not paid.'
     : deployment.local ? 'BNB side: LOCAL FORK of BSC testnet (not the public chain). Zcash side: public testnet.'
     : 'BNB side: BSC testnet. Zcash side: public testnet.'
   $('poolAddr').textContent = deployment?.pool ?? 'not deployed'
   $('merchant').textContent = config.merchants[0]?.address ?? ''
   $('payee').oninput = memoPreview
   $('noir').onclick = payWithNoir
+  $('noirPayee').onclick = payeeFromNoir
   $('tear').onclick = tearOff
+  $('tearNoir').onclick = tearOffWithNoir
   $('open').onclick = openReceipt
   $('pay').onclick = reimburse
   $('flip').onclick = () => {
     const v = $('receipt').value.trim()
-    $('receipt').value = v.slice(0, -1) + (v.endsWith('0') ? '1' : '0')
+    if (v) $('receipt').value = v.slice(0, -1) + (v.endsWith('0') ? '1' : '0')
     openReceipt()
   }
   const example = await json('example.json')
-  $('example').hidden = !example
-  $('example').onclick = () => { $('receipt').value = example.receipt; openReceipt() }
+  $('hero').hidden = !example
+  $('example').onclick = () => {
+    $('receipt').value = example.receipt
+    $('checks').scrollIntoView({ behavior: 'smooth', block: 'center' })
+    openReceipt()
+  }
+  $('exampleKey').onclick = () => {
+    $('txid').value = example.txid
+    $('ufvk').value = example.ufvk
+  }
+  showLedger()
   memoPreview()
   const linked = location.hash.match(/#r=(.+)$/)?.[1]
   if (linked) { $('receipt').value = linked; openReceipt() }

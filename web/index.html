@@ -12,6 +12,10 @@
   <h1>Tearoff</h1>
   <p class="lede">Pay private in shielded Zcash. Get paid back on BNB Chain. Show one payment, not your wallet.</p>
   <p id="mode" class="mode">Loading…</p>
+  <div id="hero" hidden>
+    <button id="example">Check a real Zcash testnet payment</button>
+    <span class="fine">No wallet needed. It opens one output of a real transaction, in your browser.</span>
+  </div>
   <p class="fine">Testnet only. tUSD has no value. The BNB contract does not verify Zcash: the treasurer, who is spending the money, opens the disclosed output in this browser.</p>
 </header>
 
@@ -21,16 +25,20 @@
   <p>Pay the merchant from a shielded wallet, with this memo. It ties the payment to one pool and to your BNB address.</p>
   <label>Merchant (testnet)<code id="merchant"></code></label>
   <label>Your BNB Chain address<input id="payee" spellcheck="false" placeholder="0x…"></label>
+  <button id="noirPayee" class="ghost small">Use my Noir Wallet BNB address</button>
   <label>Memo to send<code id="memo"></code></label>
   <div class="row">
     <label class="narrow">Amount (TAZ)<input id="amount" value="0.01"></label>
     <button id="noir" class="ghost">Pay with Noir Wallet</button>
   </div>
-  <p class="fine" id="noirStatus">Noir adapter wired through @noir-wallet/sdk, but not tested against the extension.</p>
+  <p class="fine" id="noirStatus">Noir Wallet buttons use @noir-wallet/sdk. They are tested against a mock provider only, not the extension.</p>
   <hr>
   <label>Transaction id<input id="txid" spellcheck="false"></label>
-  <label>Your unified full viewing key (stays in this browser; use a test wallet)<input id="ufvk" type="password" autocomplete="off" spellcheck="false" placeholder="uviewtest1…"></label>
-  <button id="tear">Tear off the receipt</button>
+  <button id="tearNoir">Tear off with Noir Wallet</button>
+  <p class="fine">Asks Noir Wallet for your viewing key. That key can see the whole account; this page holds it for one derivation, in your browser, and drops it.</p>
+  <label>Or paste a unified full viewing key (testnet)<input id="ufvk" type="password" autocomplete="off" spellcheck="false" placeholder="uviewtest1…"></label>
+  <button id="tear" class="ghost">Tear off the receipt</button>
+  <button id="exampleKey" class="ghost small">Fill in the throwaway example key</button>
   <div id="receipts"></div>
 </section>
 
@@ -39,7 +47,6 @@
   <label>Receipt<textarea id="receipt" rows="3" spellcheck="false" placeholder="tearoff1.…"></textarea></label>
   <div class="row">
     <button id="open">Open receipt</button>
-    <button id="example" class="ghost" hidden>Load a real testnet example</button>
     <button id="flip" class="ghost">Change one character of the key</button>
   </div>
   <ul id="checks"></ul>
@@ -57,7 +64,12 @@
   </div>
   <button id="pay" disabled>Reimburse</button>
   <div id="payResult"></div>
-  <p class="fine">Pool: <code id="poolAddr"></code>. Public on BNB Chain: payee, amount (which reveals the ZEC amount at the fixed rate) and merchant hash. The claim key is secret-keyed, so it does not name the Zcash transaction.</p>
+  <div id="ledgerBox" hidden>
+    <h3>Pool ledger, read from the BNB Attestation Service</h3>
+    <p class="fine" id="ledgerHead"></p>
+    <ul id="ledger"></ul>
+  </div>
+  <p class="fine">Pool: <code id="poolAddr"></code>. Public on BNB Chain: payee and tUSD amount (which reveals the ZEC amount at the fixed rate). Not published: merchant, memo, transaction id; the record holds a commitment salted with the one-output key.</p>
 </section>
 </main>
 <footer>Built with AI assistance. Single-output disclosure with an outgoing cipher key is established Zcash protocol behaviour and has been demonstrated before (see the README).</footer>
