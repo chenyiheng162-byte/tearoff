@@ -10,7 +10,7 @@ opens that payment and nothing else; the treasurer then reimburses once from a p
 Built for the BNB Chain Privacy Hackathon, Shielded Labs x NoirWallet track. Built with AI assistance.
 
 - **Live demo:** https://chenyiheng162-byte.github.io/tearoff/ (press **Run the whole flow**, no wallet needed)
-- **Video** (silent, English captions): https://github.com/chenyiheng162-byte/tearoff/releases/download/v0.1.0/tearoff-demo.mp4
+- **Video** (85 s, silent, English captions, recorded from the hosted page on public testnets): https://github.com/chenyiheng162-byte/tearoff/releases/download/v0.1.0/tearoff-demo.mp4
 - **On chain:** [Zcash testnet payment](https://testnet.zecblock.com/tx/cca9ef317a01dc53e901d06d51c74cacb1757a42ccc1578412e5e93c0edddc39) ·
   [reimbursement on BSC testnet](https://testnet.bscscan.com/tx/0x1dd303c3511e9463ace3a5837f265948b94abfd2ecef2111d044b1f4b8161128) ·
   [pool contract](https://testnet.bscscan.com/address/0xe7890Ed408b73A34518b813704dAccB866eC122f)
