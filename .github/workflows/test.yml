@@ -5,12 +5,28 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: npm ci
-      # core, chain checks (offline) and pool (forks BSC testnet through a public RPC)
+      # core, chain checks and on-chain verifier (offline) and pool (forks BSC testnet through a public RPC)
       - run: npm test
+
+  # The page in headless Chrome. It asks public Zcash and BSC servers, so it runs on request, not on every push.
+  page:
+    if: github.event_name == 'workflow_dispatch' || github.ref_name == 'backstop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CHROME: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run test:ui
+      - run: npm run verify:bnb

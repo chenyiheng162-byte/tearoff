@@ -7,12 +7,15 @@
   "scripts": {
     "build:core": "scripts/build-core.sh",
     "build": "node scripts/build.mjs",
-    "test": "node --test --test-concurrency=1 test/core.test.mjs test/onchain.test.mjs test/pool.test.mjs",
+    "build:lent": "node scripts/lend.mjs",
+    "test": "node --test --test-concurrency=1 test/core.test.mjs test/onchain.test.mjs test/backstop.test.mjs test/pool.test.mjs",
     "test:ui": "node --test --test-concurrency=1 test/ui.test.mjs",
     "test:noir": "node test/noir-extension.mjs",
     "verify": "node scripts/verify-onchain.mjs",
     "demo": "node scripts/demo.mjs",
-    "deploy": "node scripts/deploy.mjs"
+    "deploy": "node scripts/deploy.mjs",
+    "verify:bnb": "node scripts/verify-bnb.mjs",
+    "deploy:backstop": "node scripts/deploy-backstop.mjs"
   },
   "dependencies": {
     "@noble/hashes": "1.8.0",

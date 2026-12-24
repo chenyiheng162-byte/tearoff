@@ -6,6 +6,8 @@ You bought hosting, a domain or a day of design work for a DAO and paid in shiel
 To be reimbursed you currently send a screenshot (easy to fake) or your viewing key (exposes
 everything). Tearoff hands the treasurer the *outgoing cipher key of one output* instead. It
 opens that payment and nothing else; the treasurer then reimburses once from a pool on BNB Chain.
+If the treasurer never answers, a second contract on BNB Chain can check the shielded payment itself and pay
+(see [what is deployed](#no-answer-from-the-treasurer)).
 
 Built for the BNB Chain Privacy Hackathon, Shielded Labs x NoirWallet track. Built with AI assistance.
 
@@ -28,6 +30,7 @@ leaves a BNB Attestation Service record.
   the same claim key. The pool contract does not verify Zcash, so a treasurer who enters a made-up key could
   still pay twice ([limits](#limits)). Payouts made through the pool leave a
   ledger other people can read on BNB Chain.
+- **When the treasurer goes quiet:** the contributor does not depend on them; see [No answer from the treasurer](#no-answer-from-the-treasurer).
 - **For BNB Chain:** the payout happens there: stablecoin transfers from a BNB pool and a BNB
   Attestation Service record per claim.
 - **To keep it going:** there is no server and no custody by us; each treasury deploys and funds its own
@@ -95,6 +98,51 @@ The page talks to Noir Wallet through the official `@noir-wallet/sdk`, not the
 the SDK offers `exportViewingKey()`, and the adapter's Noir source had no such method when checked on
 24 December 2026.
 
+## No answer from the treasurer
+
+`contracts/ShieldedPaymentVerifier.sol` opens **one shielded Zcash output inside the EVM**. It is given a block
+header, the transaction and the receipt's one-output key, and trusts none of them. In one call it checks:
+
+| Step | How |
+|---|---|
+| The block carries work | double SHA-256 of the header against its target, and the Equihash (200, 9) solution, through the BLAKE2 precompile |
+| The transaction is in it | version 6 transaction id rebuilt from its digests (ZIP 244, ZIP 229), then the Merkle path to the header |
+| What the output paid | ChaCha20-Poly1305 and Pallas arithmetic in Solidity: the one-output key gives the receiver and the ephemeral secret, which decrypt amount and memo |
+| That Zcash accepted those values | the Sinsemilla note commitment is recomputed and must equal the one in the transaction. A payer can write anything into the encrypted note; it cannot fake this |
+
+`contracts/TearoffBackstop.sol` uses it. Anyone can open a claim for a payment to a listed merchant whose memo names the
+pool. The treasurer has a fixed time to object, with a public reason. If they stay silent, anyone can trigger the
+payout, and only the payee in the memo is paid. The claim key is the one the pool uses, so a payment the pool already
+reimbursed is refused. Money promised to an open claim cannot be withdrawn. No admin key can change the contract.
+
+Opening a claim costs about 2.4 million gas (measured on a local chain).
+
+**The price is privacy for that one payment.** The key is in the call data, so anyone can read its amount, merchant and memo.
+The normal path publishes none of the merchant, memo or transaction id. Balance and other payments stay hidden either way.
+
+What it does not do:
+
+- It does not follow the Zcash chain, so it cannot tell whether a block is on the chain with the most work, and like any
+  light client it leaves the zero-knowledge proofs to the miners. Faking a claim means mining a block at the accepted
+  difficulty. On mainnet the target must be set near the current one and the fund kept below what a block earns; the time
+  to object is the second line of defence. Testnet blocks are cheap, so testnet shows that the check works, not that it is safe.
+- It needs the treasurer to have set up and funded the backstop, and to list merchants in it. Money not yet promised to a
+  claim can still be withdrawn, and an objection is final: the contract does not judge whether it was fair.
+- Only version 6 transactions paid entirely from the Ironwood pool.
+- The pool does not know the backstop. The page looks there before the treasurer pays; a treasurer who bypasses the page
+  could pay a claim that the backstop has already settled.
+- Not audited.
+
+```bash
+npm run verify:bnb        # a public BSC testnet node runs the check on the real payment: no key, no gas
+npm run deploy:backstop   # adds it to the public testnet pool; safe to run again
+```
+
+It is on public BSC testnet once `web/deployment.testnet.json` has a `backstop` entry. Until then step 3 of the hosted page
+hands a public BSC testnet node the contract's bytecode (`web/lent.json`, from `npm run build:lent`) for one read-only call: the
+node runs the whole check on the real payment, nothing is stored, and no claim can be opened. The page says so. Opening,
+objecting and the payout can then only be tried on a local fork, with `npm run demo`.
+
 ## Checking the payment on chain, without taking one server's word
 
 | Row on the page | What is compared |
@@ -122,12 +170,13 @@ each block takes 2, so a batch spanning many blocks can show "Not checked"; try 
 | Real shielded (Ironwood) payment on Zcash testnet with the Tearoff memo | done, see `fixtures/payment.json` |
 | Opening that output from its OCK, and re-deriving the OCK from the payer's viewing key | tested (`test/core.test.mjs`) |
 | The five chain checks, on the real block 4778785 | run live against both public sources (page in headless Chrome, and `npm run verify`); tampered answers are tested offline against saved real answers (`test/onchain.test.mjs`). The page tests replay the saved full-node answers because of its rate limit |
+| The on-chain check and the backstop | tested on a plain local chain with the real testnet payment and block (`test/backstop.test.mjs`): amounts and payee read correctly, changed bytes in each part refused, a false amount fails the commitment, the time to object, objection, one payout, no double payment with the pool. The page's step 3 is tested on a local fork, and as hosted: a public BSC testnet node runs the check on the real payment (`test/ui.test.mjs`) |
 | Pool rules, one claim per output, BAS record, resumable deploy | tested on a **local fork** of BSC testnet with the real BAS contract (`test/pool.test.mjs`) |
 | The page: one-button flow on the fork and on the public deployment, second claim refused by the public pool (simulated with `eth_call`, nothing sent), two browsers, empty input | tested in headless Chrome (`test/ui.test.mjs`) |
 | Batch check of receipts and CSV export (at most 50 lines) | tested: splitting, duplicates, totals and CSV escaping (`test/core.test.mjs`); three receipts, one repeated and one broken, on a local fork in headless Chrome (`test/ui.test.mjs`) |
-| Noir Wallet buttons (`@noir-wallet/sdk`: pay, viewing key export, BNB address) | pay: **not tested**; export and address: **mock provider only** |
+| Noir Wallet buttons (`@noir-wallet/sdk`: pay, viewing key export, BNB address) | **mock provider only** (`test/ui.test.mjs`); no payment has been made with the real extension |
 | Real Noir Wallet extension (2.3.0 testnet build from source, commit `1904b9c`): the page finds its Zcash and BNB Chain providers | tested in headless Chrome (`test/noir-extension.mjs`) |
-| Real extension: address and viewing key approvals, payment, and whether its exported key opens a Noir-sent payment | **not tested**; the script has the approval steps, not yet run |
+| Real extension: address and viewing key approvals, payment, and whether its exported key opens a Noir-sent payment | **not tested**; the script has the two approvals but no payment step, and that part has not been run |
 | Deployment to public BSC testnet | **done** on 24 December 2026: pool [`0xe7890Ed408b73A34518b813704dAccB866eC122f`](https://testnet.bscscan.com/address/0xe7890Ed408b73A34518b813704dAccB866eC122f), reimbursement of the example payment [`0x1dd303c3…`](https://testnet.bscscan.com/tx/0x1dd303c3511e9463ace3a5837f265948b94abfd2ecef2111d044b1f4b8161128). The same payment cannot be claimed again |
 
 ```bash
@@ -145,8 +194,8 @@ NOIR_EXTENSION=<checkout>/packages/extension/e2e-dist/testnet-build-check npm ru
 
 ## Limits
 
-- The BNB contract does **not** verify Zcash, and does not check the merchant list. The treasurer,
-  who is spending the money, is the verifier.
+- On the normal path the pool contract does **not** verify Zcash, and does not check the merchant list. The
+  treasurer, who is spending the money, is the verifier. Only the backstop checks Zcash on chain, within the limits above.
 - "Claimed once" holds for clients that derive the claim key as above. A treasurer who passes a
   made-up key can pay again, as they could with any transfer; the commitment then gives them away
   to anyone holding the receipt.
@@ -172,6 +221,7 @@ payee, pool rules, one-time claims and an attestation that can be checked agains
 ```bash
 npm run build:core   # Rust + the wasm32-unknown-unknown target
 npm run build        # web/bundle.js
+node scripts/sinsemilla-table.mjs   # contracts/sinsemilla-s.bin, whose hash the verifier checks
 ```
 
 The testnet payment was made with `scripts/testnet/wallet.mjs`: sync and proving use

@@ -17,7 +17,7 @@ const payee = parseMemo(fx.memo).payee
 const r_ock = fx.receipt.split('.').at(-1)
 let browser, demo
 
-before(async () => { browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--mute-audio'] }) })
+before(async () => { browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--mute-audio', ...(process.env.CI ? ['--no-sandbox'] : [])] }) })
 after(async () => { await browser?.close(); demo?.stop() })
 
 // The public full node allows about 5 calls a minute, so here the page gets its SAVED real answers
@@ -41,6 +41,7 @@ async function replay(page) {
 /** A page in its own browser context: separate storage, like another browser. */
 async function open(url, mock) {
   const page = await (await browser.createBrowserContext()).newPage()
+  page.setDefaultNavigationTimeout(120000) // like the other waits: a busy machine is not a failure
   await replay(page)
   if (mock) await page.evaluateOnNewDocument(noirMock, mock)
   await page.goto(url)
@@ -92,7 +93,7 @@ test('one button runs the whole flow', async () => {
   const page = await open(demo.url)
   await page.click('#tour')
   await page.waitForSelector('#steps[data-done]', { timeout: 120000 })
-  assert.equal((await page.$$('#steps li')).length, 6)
+  assert.equal((await page.$$('#steps li')).length, 7)
   assert.match(await text(page, '#steps'), /re-hashed the header, checked its proof of work and matched the output commitment/)
   // The panel must also open after this button, which first puts a "Hand it to the treasurer" button on the page.
   assert.equal(await page.$eval('#handCheck', (n) => n.hidden), false)
@@ -100,6 +101,7 @@ test('one button runs the whole flow', async () => {
   assert.match(await text(page, '#order'), /^ok: Zcash block/)
   assert.equal((await page.$$('#steps li.bad')).length, 0)
   assert.match(await text(page, '#steps'), /local fork already reimbursed/)
+  assert.match(await text(page, '#steps'), /on its own: the backstop contract was handed the Zcash block/)
   await page.click('#again')
   await waitText(page, '#againResult', /AlreadyClaimed.*unused claim key would go through/)
 })
@@ -114,7 +116,15 @@ test('the page as hosted (public BSC testnet): the flow ends on the real record 
     assert.equal((await page.$$('#steps li.bad')).length, 0)
     assert.match(await text(page, '#steps'), /BSC testnet already reimbursed/)
     assert.match(await text(page, '#steps'), /refused by the pool contract \(AlreadyClaimed\)/)
-    const { reimbursement } = read('../web/deployment.testnet.json')
+    const { reimbursement, backstop } = read('../web/deployment.testnet.json')
+    // A public node runs the on-chain check: at its address once deployed, with lent bytecode until then.
+    assert.match(await text(page, '#steps'), backstop ? /backstop contract was handed/ : /not deployed yet, so its bytecode was lent.*0\.01 TAZ/)
+    assert.equal(await page.$eval('#backstopLent', (n) => n.hidden), !!backstop)
+    await page.click('#contractCheck')
+    await page.waitForSelector('#contractRows', { timeout: 120000 })
+    assert.equal((await page.$$('#contractRows li.ok')).length, 5)
+    if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/hosted.png', fullPage: true })
+    if (!backstop) for (const id of ['backstopOpen', 'backstopPay', 'backstopObject']) assert.equal(await page.$eval('#' + id, (n) => n.hidden), true)
     assert.ok(await page.$(`#evidence a[href$="${reimbursement.tx}"]`))
   } finally {
     web.stop()
@@ -185,6 +195,64 @@ test('without the second source the receipt cannot be paid, and a batch says not
   }
 })
 
+test('no treasurer: the contract checks the payment, a claim is opened, and it pays once', async () => {
+  const fresh = await startDemo({ rpcPort: 8561, webPort: 4191 })
+  const shots = process.env.SHOTS
+  const shot = async (page, name) => { if (shots) await page.screenshot({ path: shots + '/' + name + '.png', fullPage: true }) }
+  try {
+    const page = await open(fresh.url)
+    await page.click('#contractCheck') // nothing pasted: it takes the example
+    await page.waitForSelector('#contractRows', { timeout: 120000 })
+    assert.equal((await page.$$('#contractRows li.ok')).length, 5)
+    assert.match(await text(page, '#contractRows'), /0\.01 TAZ to Test hosting co\..*decrypted on BNB Chain/s)
+    await waitText(page, '#backstopState', /No claim is open/)
+    await shot(page, 'checked')
+
+    const treasurer = await open(fresh.url)
+    await treasurer.click('#example')
+    await treasurer.waitForSelector('#pay:not([disabled])', { timeout: 120000 })
+
+    await page.click('#openClaim')
+    await waitText(page, '#backstopState', /Claim open: 0\.4 tUSD.*treasurer can object until/)
+    await shot(page, 'open')
+    await page.click('#backstopPay')
+    await waitText(page, '#backstopState', /Settled through the backstop: 0\.4 tUSD/)
+    assert.match(await text(page, '#pay'), /Already paid through the backstop/)
+    assert.equal(await page.$eval('#pay', (b) => b.disabled), true)
+
+    await treasurer.click('#pay') // opened before the claim, so its button was still live
+    await waitText(treasurer, '#payResult', /Refused: .*backstop already paid/)
+  } finally {
+    fresh.stop()
+    if (demo) writeFileSync(new URL('../web/deployment.local.json', import.meta.url), JSON.stringify({ ...demo.deployment, local: true, rpc: demo.rpc }, null, 2) + '\n')
+  }
+})
+
+test('the treasurer can object, and an ordinary reimbursement closes the way through the backstop', async () => {
+  const fresh = await startDemo({ rpcPort: 8562, webPort: 4192 })
+  try {
+    const page = await open(fresh.url)
+    await page.click('#example')
+    await page.waitForSelector('#openClaim', { visible: true, timeout: 120000 })
+    await page.click('#openClaim')
+    await waitText(page, '#backstopState', /Claim open/)
+    await page.click('#backstopObject summary')
+    await page.click('#objectSend')
+    await waitText(page, '#backstopResult', /Write the reason first/)
+    await page.type('#backstopReason', 'Not an agreed expense')
+    await page.click('#objectSend')
+    await waitText(page, '#backstopState', /treasurer objected/)
+    await page.click('#pay') // the treasurer may still pay the normal way
+    await waitText(page, '#payResult', /Reimbursed once/)
+    await page.click('#open')
+    await waitText(page, '#backstopState', /already reimbursed this payment/)
+    assert.equal(await page.$eval('#backstopOpen', (n) => n.hidden), true)
+  } finally {
+    fresh.stop()
+    if (demo) writeFileSync(new URL('../web/deployment.local.json', import.meta.url), JSON.stringify({ ...demo.deployment, local: true, rpc: demo.rpc }, null, 2) + '\n')
+  }
+})
+
 test('empty input gets a plain sentence', async () => {
   const page = await open(demo.url)
   await page.click('#tear')
@@ -207,7 +275,22 @@ test('Noir adapter against a mock: payee address, viewing key export, same recei
   await page.click('#tearNoir')
   await page.waitForSelector('#receiptOut', { timeout: 120000 })
   assert.equal(await page.$eval('#receiptOut', (n) => n.value), fx.receipt)
-  assert.deepEqual(await page.evaluate(() => window.noirCalls), ['eth_requestAccounts', 'zcash_requestAccounts', 'zcash_exportViewingKey'])
+  assert.deepEqual(await page.evaluate(() => window.noirCalls), ['eth_requestAccounts', 'zcash_getAccounts', 'zcash_requestAccounts', 'zcash_exportViewingKey'])
+})
+
+test('Noir adapter against a mock: the payment request, then the receipt, with one connection window', async () => {
+  const page = await open(demo.url, { ufvk: example.ufvk, payee, txid: fx.txid })
+  await page.click('#noirPayee')
+  await page.waitForFunction(() => document.querySelector('#memo').textContent.startsWith('tearoff1:'))
+  await page.click('#noir')
+  await waitText(page, '#noirStatus', /Broadcast [0-9a-f]{64}\. Next/)
+  const { merchants } = read('../web/config.json')
+  assert.deepEqual((await page.evaluate(() => window.noirSent)).flat(), [{ to: merchants[0].address, amount: '0.01', memo: fx.memo, fundingSource: 'shielded' }])
+  assert.equal(await page.$eval('#txid', (n) => n.value), fx.txid)
+  await page.click('#tearNoir')
+  await page.waitForSelector('#receiptOut', { timeout: 120000 })
+  assert.equal(await page.$eval('#receiptOut', (n) => n.value), fx.receipt)
+  assert.equal((await page.evaluate(() => window.noirCalls)).filter((m) => m === 'zcash_requestAccounts').length, 1)
 })
 
 test('Noir adapter refuses a mainnet wallet before asking for its key', async () => {

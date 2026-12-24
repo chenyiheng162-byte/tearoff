@@ -20,7 +20,7 @@
     <ol id="steps" aria-live="polite"></ol>
     <p id="evidence" class="fine"></p>
   </div>
-  <p class="fine">Testnet only. tUSD has no value. The BNB contract does not verify Zcash: the treasurer, who is spending the money, opens the disclosed output in this browser.</p>
+  <p class="fine">Testnet only. tUSD has no value. <span id="trust">The BNB contract does not verify Zcash: the treasurer, who is spending the money, opens the disclosed output in this browser.</span></p>
 </header>
 
 <main>
@@ -35,7 +35,7 @@
     <label class="narrow">Amount (TAZ)<input id="amount" value="0.01"></label>
     <button id="noir" class="ghost">Pay with Noir Wallet</button>
   </div>
-  <p class="fine" id="noirStatus">Noir Wallet buttons use @noir-wallet/sdk. The page was tested with the real extension up to finding it; address and key export were tested against a mock only, and paying through it is untested.</p>
+  <p class="fine" id="noirStatus">Noir Wallet buttons use @noir-wallet/sdk. The page was tested with the real extension up to finding it; address, key export and paying were tested against a mock only. No payment has been made with the real extension.</p>
   <hr>
   <label>Transaction id<input id="txid" spellcheck="false"></label>
   <button id="tearNoir">Tear off with Noir Wallet</button>
@@ -90,6 +90,27 @@
     <ul id="ledger"></ul>
   </div>
   <p class="fine">Pool: <code id="poolAddr"></code>. Public on BNB Chain: payee and tUSD amount (which reveals the ZEC amount at the fixed rate). Not published: merchant, memo, transaction id; the record holds a commitment salted with the one-output key.</p>
+</section>
+
+<section id="backstop" class="wide" hidden>
+  <h2><span>3</span> No answer from the treasurer?</h2>
+  <p>Then a contract on BNB Chain checks the payment. It is given the Zcash block and the receipt, and works everything out itself: the block's proof of work, the transaction in it, and what that one shielded output paid, to whom and with which memo. The treasurer then has <b id="backstopWait">a fixed time</b> to object in public. If they stay silent, the payout goes through.</p>
+  <p id="backstopLent" class="fine"><b>Not deployed on the public testnet yet.</b> For the check below, a public BSC testnet node is handed the contract's bytecode for one read-only call and runs it on the real Zcash bytes. Nothing is stored on chain, and a claim cannot be opened here; <code>npm run demo</code> shows the whole path on a local fork.</p>
+  <button id="contractCheck">Let the contract check this receipt (free, nothing sent)</button>
+  <p class="fine">Uses the receipt in step 2, or the example if that is empty. The BNB Chain server that runs the check sees the receipt.</p>
+  <div id="backstopResult" aria-live="polite"></div>
+  <p id="backstopState"></p>
+  <div id="backstopOpen" hidden>
+    <button id="openClaim" class="ghost">Open a claim without the treasurer</button>
+    <span class="fine">This makes this one payment public: anyone can read its amount, merchant and memo from the call. Your other payments and your balance stay hidden.</span>
+  </div>
+  <button id="backstopPay" hidden></button>
+  <details id="backstopObject" hidden>
+    <summary>Treasurer: object to this claim</summary>
+    <label>Reason, published on BNB Chain<input id="backstopReason" maxlength="200"></label>
+    <button id="objectSend" class="ghost">Object</button>
+  </details>
+  <p class="fine">Not checked by the contract: that the block is on the chain with the most work, and the zero-knowledge proofs inside it. Testnet blocks are cheap to make, so this shows that the check works, not that testnet is safe.</p>
 </section>
 </main>
 <footer>Built with AI assistance. Single-output disclosure with an outgoing cipher key is established Zcash protocol behaviour and has been demonstrated before (see <a href="https://github.com/chenyiheng162-byte/tearoff#prior-work">prior work</a>).</footer>

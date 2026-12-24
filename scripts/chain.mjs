@@ -1,13 +1,14 @@
 // Shared chain helpers: compile with solc-js, start a local anvil fork, deploy.
 import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
 import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, dirname } from 'node:path'
+import { basename, join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import solc from 'solc'
 import {
   createPublicClient, createWalletClient, createTestClient, http, keccak256, encodePacked,
-  parseAbi, parseUnits, defineChain, getContractAddress,
+  parseAbi, parseUnits, defineChain, getContractAddress, encodeAbiParameters, toHex,
 } from 'viem'
 import { privateKeyToAccount, generatePrivateKey } from 'viem/accounts'
 
@@ -25,24 +26,40 @@ const registryAbi = parseAbi([
   'function getSchema(bytes32 uid) view returns ((bytes32 uid,address resolver,bool revocable,string schema))',
 ])
 
-export function compile() {
+const SOURCES = ['TearoffPool.sol', 'ShieldedPaymentVerifier.sol', 'TearoffBackstop.sol']
+
+// solc-js takes seconds to a minute, and the page tests start the demo several times: compile each set once per process.
+const built = new Map()
+function build(files, settings) {
+  const id = JSON.stringify([files, settings])
+  if (!built.has(id)) built.set(id, compileFiles(files, settings))
+  return built.get(id)
+}
+
+function compileFiles(files, settings) {
   const input = {
     language: 'Solidity',
-    sources: { 'TearoffPool.sol': { content: readFileSync(join(ROOT, 'contracts/TearoffPool.sol'), 'utf8') } },
-    settings: {
-      optimizer: { enabled: true, runs: 200 },
-      evmVersion: 'cancun',
-      outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object'] } },
-    },
+    sources: Object.fromEntries(files.map((f) => [basename(f), { content: readFileSync(join(ROOT, 'contracts', f), 'utf8') }])),
+    settings: { evmVersion: 'cancun', outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object'] } }, ...settings },
   }
   const out = JSON.parse(solc.compile(JSON.stringify(input)))
   const errors = (out.errors || []).filter((e) => e.severity === 'error')
   if (errors.length) throw new Error(errors.map((e) => e.formattedMessage).join('\n'))
-  const pick = (n) => {
-    const c = out.contracts['TearoffPool.sol'][n]
+  return (file, name) => {
+    const c = out.contracts[file][name]
     return { abi: c.abi, bytecode: `0x${c.evm.bytecode.object}` }
   }
-  return { pool: pick('TearoffPool'), token: pick('DemoUSD') }
+}
+
+export function compile() {
+  const pick = build(SOURCES.slice(0, 1), { optimizer: { enabled: true, runs: 200 } })
+  return { pool: pick('TearoffPool.sol', 'TearoffPool'), token: pick('TearoffPool.sol', 'DemoUSD') }
+}
+
+/** The on-chain Zcash check. Built apart from the pool, whose published bytecode must not change. */
+export function compileBackstop({ harness = false } = {}) {
+  const pick = build([...SOURCES.slice(1), ...(harness ? ['../test/CommitmentHarness.sol'] : [])], { optimizer: { enabled: true, runs: 200 }, viaIR: true })
+  return { ...(harness && { harness: pick('CommitmentHarness.sol', 'CommitmentHarness') }), verifier: pick('ShieldedPaymentVerifier.sol', 'ShieldedPaymentVerifier'), backstop: pick('TearoffBackstop.sol', 'TearoffBackstop') }
 }
 
 /** A throwaway testnet deployer, kept outside the repository. The key is never printed. */
@@ -66,6 +83,12 @@ export const chainFor = (rpc) =>
 
 /** Starts `anvil` as a fork of BSC testnet. Only the process started here is ever stopped. */
 export async function startFork(port = 8545) {
+  // Another node already on this port would answer in anvil's place, and the demo would talk to the wrong chain.
+  await new Promise((resolve, reject) => {
+    const probe = createServer()
+    probe.once('error', () => reject(new Error(`port ${port} is in use; stop what runs there and try again`)))
+    probe.listen(port, '127.0.0.1', () => probe.close(resolve))
+  })
   // Not node_modules/.bin/anvil: on Linux npm drops that link, because two packages claim the same name.
   const bin = join(ROOT, 'node_modules/@foundry-rs/anvil/bin.mjs')
   const child = spawn(process.execPath, [bin, '--fork-url', TESTNET_RPC, '--port', String(port), '--chain-id', '97', '--silent'], {
@@ -149,4 +172,77 @@ export async function deploy({ rpc, account, local = false }) {
     chainId: 97, pool: poolAddress, token: tokenAddress, bas: BAS, schema: uid,
     tokensPerZec: String(TOKENS_PER_ZEC), maxPerClaim: String(MAX_PER_CLAIM), treasurer, txs,
   }
+}
+
+/** Three contracts that only hold the Sinsemilla points: a STOP byte, then the data. */
+export function tableParts() {
+  const table = readFileSync(join(ROOT, 'contracts/sinsemilla-s.bin'))
+  return [0, 1, 2].map((i) => {
+    const data = table.subarray(i * 380 * 64, (i + 1) * 380 * 64)
+    const size = (data.length + 1).toString(16).padStart(4, '0')
+    return `0x61${size}80600a3d393df300${data.toString('hex')}`
+  })
+}
+
+/** Easiest block Zcash testnet allows. On mainnet a treasurer would set a target near the current one. */
+export const TESTNET_MAX_TARGET = (1n << 251n) - 1n
+
+/**
+ * Deploys the verifier and the backstop for an existing pool, and funds the backstop with demo tokens.
+ * `done` holds what an earlier, interrupted run already deployed; `save` is called after every step.
+ */
+export async function deployBackstop({ rpc, account, deployment, receivers, objectionPeriod, maxTarget = TESTNET_MAX_TARGET, fund = parseUnits('200', 6), done = {}, save = () => {} }) {
+  const chain = chainFor(rpc)
+  const pub = createPublicClient({ chain, transport: http(rpc) })
+  const wallet = createWalletClient({ chain, transport: http(rpc), account })
+  const { verifier, backstop } = compileBackstop()
+  const { token } = compile()
+  const d = { txs: {}, ...done }
+  const step = async (label, send) => {
+    if (d.txs[label]) return pub.waitForTransactionReceipt({ hash: d.txs[label] })
+    d.txs[label] = await send()
+    save(d)
+    const r = await pub.waitForTransactionReceipt({ hash: d.txs[label] })
+    if (r.status !== 'success') {
+      delete d.txs[label]
+      save(d)
+      throw new Error(`${label} reverted`)
+    }
+    return r
+  }
+  const parts = []
+  for (const [i, data] of tableParts().entries()) parts.push((await step(`table${i}`, () => wallet.sendTransaction({ data }))).contractAddress)
+  d.verifier = (await step('verifier', () => wallet.deployContract({ ...verifier, args: parts }))).contractAddress
+  d.address = (await step('backstop', () => wallet.deployContract({
+    ...backstop, args: [d.verifier, deployment.pool, maxTarget, BigInt(objectionPeriod), receivers],
+  }))).contractAddress
+  d.objectionPeriod = Number(objectionPeriod)
+  await step('fund', () => wallet.writeContract({ address: deployment.token, abi: token.abi, functionName: 'mint', args: [d.address, fund] }))
+  save(d)
+  return d
+}
+
+/**
+ * The same contracts for a pool that has no backstop yet, as an eth_call state override: a node runs their
+ * bytecode for one read-only call and forgets it. Nothing is deployed, so no claim can be opened this way.
+ */
+export async function lentBackstop({ pub, deployment, receivers, maxTarget = TESTNET_MAX_TARGET, objectionPeriod = 600n }) {
+  // Constructors run inside eth_call too: each one returns the code it would have deployed.
+  const [a, b, c, verifierAt, address] = [0xa001, 0xa002, 0xa003, 0xa004, 0xa005].map((n) => toHex(n, { size: 20 }))
+  const { verifier, backstop } = compileBackstop()
+  const stateOverride = []
+  const lend = async (at, data, stateDiff) => {
+    const { data: code } = await pub.call({ data, stateOverride, gas: 45_000_000n })
+    stateOverride.push({ address: at, code, ...(stateDiff && { stateDiff }) })
+  }
+  for (const [i, data] of tableParts().entries()) await lend([a, b, c][i], data)
+  await lend(verifierAt, verifier.bytecode + [a, b, c].map((x) => encodeAbiParameters([{ type: 'address' }], [x]).slice(2)).join(''))
+  // The merchant list is storage (slot 0), which a constructor in eth_call cannot leave behind: written by hand.
+  const slot = (n) => toHex(n, { size: 32 })
+  const base = BigInt(keccak256(slot(0n)))
+  const fields = receivers.flatMap((m) => [BigInt(m.d), m.pkX, m.pkY, m.gX, m.gY])
+  const { inputs } = backstop.abi.find((x) => x.type === 'constructor')
+  await lend(address, backstop.bytecode + encodeAbiParameters(inputs, [verifierAt, deployment.pool, maxTarget, objectionPeriod, receivers]).slice(2),
+    [{ slot: slot(0n), value: slot(BigInt(receivers.length)) }, ...fields.map((v, i) => ({ slot: slot(base + BigInt(i)), value: slot(v) }))])
+  return { address, stateOverride }
 }

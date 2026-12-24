@@ -6,6 +6,7 @@ import { getNoirWallet } from '@noir-wallet/sdk'
 import { BATCH_LIMIT, markDuplicates, splitReceipts, toCsv, totals } from './batch.js'
 import { loadCore } from './core.js'
 import { getCompactBlock, getTransaction, latestHeight, hexToBytes } from './lightwalletd.js'
+import { BACKSTOP_ABI, STATES, buildProof } from './backstop.js'
 import { crossCheck, nodeBlock } from './onchain.js'
 import { checks, claimKey, commitment, decodeReceipt, encodeReceipt, memoFor, quote } from './protocol.js'
 
@@ -95,8 +96,9 @@ function noirWallet() {
   return wallet
 }
 
+/** Asks for a connection only when this page has none: connect() always opens the wallet's account window. */
 async function noirTestnet(wallet) {
-  const account = await wallet.zcash.connect()
+  const account = (await wallet.zcash.getAccounts().catch(() => null)) ?? (await wallet.zcash.connect())
   if (account?.shielded?.startsWith('u1')) throw new Error('Noir Wallet is on mainnet. Switch it to Testnet Mode; this demo is testnet only.')
 }
 
@@ -112,7 +114,7 @@ async function payWithNoir() {
       to: config.merchants[0].address, amount: $('amount').value, memo, fundingSource: 'shielded',
     })
     $('txid').value = txid
-    out.textContent = `Broadcast ${txid}`
+    out.textContent = `Broadcast ${txid}. Next: Tear off with Noir Wallet, below. A block takes about 75 seconds.`
   } catch (e) {
     out.textContent = errorText(e)
   }
@@ -271,6 +273,170 @@ async function trySecondClaim({ receipt, opened, result, amount }) {
   return 'refused by the pool contract (AlreadyClaimed). The same call with an unused claim key would go through.'
 }
 
+// ---------- 3. no answer from the treasurer: the contract checks the payment itself ----------
+
+// Without a deployed backstop the page still shows the check: a BSC testnet node is handed the contract's bytecode
+// (lent.json) for that one read-only call. No claim can be opened that way, and the page says so.
+let lent
+const askBackstop = async (functionName, args = []) => {
+  if (!deployment.backstop) lent ??= await json('lent.json')
+  const at = deployment.backstop ?? lent
+  return publicClient().readContract({ address: at.address, abi: BACKSTOP_ABI, functionName, args, stateOverride: at.stateOverride })
+}
+const span = (seconds) => (seconds % 86400 === 0 ? `${seconds / 86400} day(s)` : seconds % 3600 === 0 ? `${seconds / 3600} hour(s)` : `${Math.ceil(seconds / 60)} minute(s)`)
+
+/** What the backstop knows about a claim key: {state, payee, payableAt, amount}. */
+async function backstopClaim(key) {
+  if (!deployment?.backstop) return { state: 'none' }
+  const [payee, payableAt, state, amount] = await askBackstop('claims', [key])
+  return { state: STATES[state], payee, payableAt: Number(payableAt), amount }
+}
+
+const proofFor = async ({ receipt, raw, facts }) => {
+  if (!facts?.height) throw new Error('The Zcash block could not be fetched just now. Open the receipt again in a minute.')
+  return buildProof({ receipt, raw, node: await cached(facts.height) })
+}
+const merchantIndex = (opened) => {
+  const i = config.merchants.findIndex((m) => m.receiver === opened.receiver)
+  if (i < 0) throw new Error('This payment did not go to a listed merchant.')
+  return BigInt(i)
+}
+
+/** A free read: a BNB Chain node runs the contract on the Zcash bytes and returns what it found. */
+async function contractCheck(item) {
+  const [key, payee, amount, seen] = await askBackstop('check', [await proofFor(item), merchantIndex(item.opened)])
+  const { receipt, opened, result } = item
+  if (key !== (await claimKey(receipt)) || seen.txid !== `0x${receipt.txid}` || String(seen.zatoshi) !== opened.zatoshi ||
+    payee.toLowerCase() !== result.memo.payee.toLowerCase()) throw new Error('the contract read something else than this browser')
+  return { payee, amount, blockHash: seen.blockHash.slice(2), time: Number(seen.blockTime), zatoshi: seen.zatoshi }
+}
+
+const backstopSay = (...nodes) => $('backstopResult').replaceChildren(...nodes)
+const backstopRow = (label, detail) => el('li', { className: 'ok' }, el('b', { textContent: label }), el('span', { textContent: detail }))
+
+async function needReceipt() {
+  if (!current) {
+    if (!$('receipt').value.trim()) $('receipt').value = (await json('example.json')).receipt
+    await openReceipt()
+  }
+  if (!current) throw new Error('This receipt does not open; see step 2.')
+  return current
+}
+
+async function runContractCheck() {
+  $('contractCheck').disabled = true
+  try {
+    backstopSay(el('p', { textContent: 'Handing the Zcash block and transaction to the contract…' }))
+    const item = await needReceipt()
+    const seen = await contractCheck(item)
+    backstopSay(el('ul', { className: 'checks', id: 'contractRows' },
+      backstopRow('Zcash block accepted by the contract', `${seen.blockHash}: valid Equihash (200, 9) solution, hash within its target`),
+      backstopRow('Transaction found in that block', 'id recomputed from its bytes, Merkle path followed to the header'),
+      backstopRow('Shielded output opened by the contract', `${zec(seen.zatoshi)} TAZ to ${item.result.merchant.label}, decrypted on BNB Chain with the one-output key`),
+      backstopRow('Amount and receiver are the ones Zcash accepted', 'the note commitment, recomputed in Solidity, equals the one in the transaction'),
+      backstopRow('Payee taken from the memo', `${seen.payee}, ${formatUnits(seen.amount, 6)} tUSD`)))
+    await showBackstop()
+  } catch (e) {
+    backstopSay(el('p', { className: 'bad', textContent: `Not accepted: ${errorText(e)}` }))
+  } finally {
+    $('contractCheck').disabled = false
+  }
+}
+
+/** Where a claim without the treasurer stands, and the one thing each side can do about it. */
+async function showBackstop() {
+  if (!deployment?.backstop) return
+  try {
+    await showClaim()
+  } catch (e) {
+    // The receipt itself is fine; only this part could not be read.
+    $('backstopState').textContent = `The backstop could not be read just now: ${errorText(e)}`
+  }
+}
+
+async function showClaim() {
+  const box = $('backstopState')
+  $('backstopOpen').hidden = $('backstopPay').hidden = $('backstopObject').hidden = true
+  if (!current) return box.replaceChildren()
+  const claim = await backstopClaim(await claimKey(current.receipt))
+  current.claim = claim
+  if (current.paid && claim.state !== 'waiting') box.textContent = 'The treasurer already reimbursed this payment, so no claim can be opened for it.'
+  else if (claim.state === 'none') {
+    box.textContent = 'No claim is open for this payment.'
+    $('backstopOpen').hidden = false
+  } else if (claim.state === 'waiting') {
+    const due = Number((await publicClient().getBlock()).timestamp) >= claim.payableAt
+    box.textContent = `Claim open: ${formatUnits(claim.amount, 6)} tUSD to ${claim.payee}. ` +
+      (due ? 'The time to object is over; anyone can trigger the payout.' : `The treasurer can object until ${utc(claim.payableAt)}; after that anyone can trigger the payout.`)
+    $('backstopPay').hidden = !due && !deployment.local
+    $('backstopPay').textContent = due ? 'Trigger the payout' : 'Skip the waiting time and trigger the payout (local fork only)'
+    $('backstopObject').hidden = due
+  } else if (claim.state === 'objected') box.textContent = 'The treasurer objected to this claim. The reason is public on BNB Chain.'
+  else box.textContent = `Settled through the backstop: ${formatUnits(claim.amount, 6)} tUSD, payee ${claim.payee}.`
+}
+
+/** Opening and paying can be sent by anyone, so any BNB Chain account will do. */
+async function anySigner() {
+  if (deployment.local) {
+    const account = '0x000000000000000000000000000000000000bEEF'
+    const local = createTestClient({ chain: chain(), mode: 'anvil', transport: http() })
+    await local.setBalance({ address: account, value: 10n ** 18n })
+    await local.impersonateAccount({ address: account })
+    return createWalletClient({ chain: chain(), transport: http(), account })
+  }
+  const provider = getNoirWallet()?.ethereum ?? window.ethereum
+  if (!provider) throw new Error('Connect any BNB Chain wallet with a little tBNB to send this.')
+  const [account] = await provider.request({ method: 'eth_requestAccounts' })
+  const wallet = createWalletClient({ chain: chain(), transport: custom(provider), account })
+  await wallet.switchChain({ id: 97 })
+  return wallet
+}
+
+async function backstopSend(button, functionName, argsOf, signer = anySigner) {
+  button.disabled = true
+  try {
+    const args = await argsOf()
+    backstopSay(el('p', { textContent: 'Sending…' }))
+    const wallet = await signer()
+    const pub = publicClient()
+    const call = { address: deployment.backstop.address, abi: BACKSTOP_ABI, functionName, args, account: wallet.account }
+    await pub.simulateContract(call)
+    const hash = await wallet.writeContract(call)
+    if ((await pub.waitForTransactionReceipt({ hash })).status !== 'success') throw new Error('the transaction reverted')
+    const done = { open: 'Claim opened. The contract checked the Zcash payment itself; the treasurer was not involved.',
+      pay: 'Settled without the treasurer.', object: 'Objection recorded.' }[functionName]
+    backstopSay(el('p', { className: 'good', textContent: done }),
+      el('dl', {}, el('dt', { textContent: deployment.local ? 'Transaction (local fork)' : 'Transaction' }), el('dd', {}, explorer('tx', hash))))
+    await openReceipt()
+  } catch (e) {
+    backstopSay(el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
+  } finally {
+    button.disabled = false
+  }
+}
+
+const openClaim = () => backstopSend($('openClaim'), 'open', async () => {
+  const item = await needReceipt()
+  return [await proofFor(item), merchantIndex(item.opened)]
+})
+const payClaim = () => backstopSend($('backstopPay'), 'pay', async () => {
+  const { claim, receipt } = await needReceipt()
+  if (deployment.local) {
+    const local = createTestClient({ chain: chain(), mode: 'anvil', transport: http() })
+    const now = Number((await publicClient().getBlock()).timestamp)
+    if (now < claim.payableAt) {
+      await local.increaseTime({ seconds: claim.payableAt - now })
+      await local.mine({ blocks: 1 })
+    }
+  }
+  return [await claimKey(receipt)]
+})
+const objectClaim = () => backstopSend($('objectSend'), 'object', async () => {
+  const reason = $('backstopReason').value.trim()
+  if (!reason) throw new Error('Write the reason first; it is published on BNB Chain.')
+  return [await claimKey((await needReceipt()).receipt), reason]
+}, treasurerSigner)
+
 async function treasurerSigner() {
   if (deployment.local) {
     const test = createTestClient({ chain: chain(), mode: 'anvil', transport: http() })
@@ -319,6 +485,7 @@ async function openReceipt() {
   $('payResult').replaceChildren()
   $('seen').hidden = true
   $('handCheck').hidden = true
+  await showBackstop()
   try {
     if (!$('receipt').value.trim()) throw new Error('Paste a receipt first, or press the example button at the top.')
     const receipt = decodeReceipt($('receipt').value)
@@ -338,9 +505,12 @@ async function openReceipt() {
       $('pay').textContent = 'Already reimbursed'
       await showRecord(paid, receipt, opened, facts)
     } else if (deployment) {
-      $('pay').disabled = !rows.every((r) => r.ok)
-      if (amount !== undefined) $('pay').textContent = `Reimburse ${formatUnits(amount, 6)} tUSD`
+      const claim = await backstopClaim(await claimKey(receipt))
+      $('pay').disabled = !rows.every((r) => r.ok) || claim.state === 'paid'
+      if (claim.state === 'paid') $('pay').textContent = 'Already paid through the backstop'
+      else if (amount !== undefined) $('pay').textContent = `Reimburse ${formatUnits(amount, 6)} tUSD`
     }
+    await showBackstop()
   } catch (e) {
     list.replaceChildren(el('li', { className: 'bad' }, el('b', { textContent: 'Receipt rejected' }), el('span', { textContent: errorText(e) })))
   }
@@ -464,6 +634,13 @@ async function tour(example) {
     } else if (!$('pay').disabled) step('BNB Chain: not reimbursed yet; the Reimburse button under step 2 is live.')
     else throw new Error('the BNB Chain record could not be checked; see step 2')
 
+    if (deployment && facts.height) {
+      // One busy public server must not hide the steps that did work.
+      const seen = await contractCheck(current).catch(() => undefined)
+      if (!seen) step('BNB Chain, on its own: the contract could not be asked just now (network or rate limit); try step 3 in a minute.')
+      else step(`BNB Chain, on its own: the backstop contract ${deployment.backstop ? '' : '(not deployed yet, so its bytecode was lent to a BSC testnet node for this one read) '}was handed the Zcash block and checked its proof of work, opened that one shielded output and read ${zec(seen.zatoshi)} TAZ for ${short(seen.payee)}. If a treasurer never answers, that is enough to get paid.`)
+    }
+
     const ock = receipt.ock.slice(0, -1) + (receipt.ock.endsWith('0') ? '1' : '0')
     let rejected = false
     try { core({ op: 'open', tx: raw, pool: receipt.pool, index: receipt.index, ock }) } catch { rejected = true }
@@ -484,6 +661,7 @@ function showEvidence(example) {
   if (deployment && !deployment.local) {
     if (deployment.reimbursement) items.push(link(`https://testnet.bscscan.com/tx/${deployment.reimbursement.tx}`, 'reimbursement on BSC testnet'))
     items.push(link(`https://testnet.bscscan.com/address/${deployment.pool}`, 'pool contract'))
+    if (deployment.backstop) items.push(link(`https://testnet.bscscan.com/address/${deployment.backstop.address}`, 'backstop contract'))
   }
   $('evidence').replaceChildren('Check it elsewhere: ', ...items.flatMap((a, i) => (i ? [' · ', a] : [a])))
 }
@@ -497,6 +675,8 @@ async function reimburse() {
     const wallet = await treasurerSigner()
     const pub = publicClient()
     const key = await claimKey(receipt)
+    // The pool does not know the backstop, so the page looks there once more right before paying.
+    if ((await backstopClaim(key)).state === 'paid') throw new Error('the backstop already paid this output')
     const args = [key, result.memo.payee, amount, await commitment(receipt, opened)]
     // Simulate first, so a second claim is refused with a reason and costs nothing.
     await pub.simulateContract({ address: deployment.pool, abi: poolAbi, functionName: 'reimburse', args, account: wallet.account })
@@ -541,6 +721,18 @@ async function main() {
   $('batchCheck').onclick = checkBatch
   $('batch').oninput = clearBatch
   $('pay').onclick = reimburse
+  if (deployment) {
+    $('backstop').hidden = false
+    $('contractCheck').onclick = runContractCheck
+    $('backstopLent').hidden = !!deployment.backstop
+  }
+  if (deployment?.backstop) {
+    $('trust').textContent = 'The treasurer opens the disclosed output in this browser before paying. If they never answer, a BNB Chain contract checks the Zcash payment itself (step 3).'
+    $('backstopWait').textContent = span(deployment.backstop.objectionPeriod)
+    $('openClaim').onclick = openClaim
+    $('backstopPay').onclick = payClaim
+    $('objectSend').onclick = objectClaim
+  }
   $('flip').onclick = () => {
     const v = $('receipt').value.trim()
     if (v) $('receipt').value = v.slice(0, -1) + (v.endsWith('0') ? '1' : '0')
