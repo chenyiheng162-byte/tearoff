@@ -32,16 +32,26 @@ export function checks({ receipt, opened, height, tip, deployment, merchants, mi
       detail: height > 0 ? `block ${height}, ${confirmations} confirmation(s), as reported by lightwalletd` : 'not mined yet' },
     { id: 'merchant', ok: Boolean(merchant), label: 'Paid a listed merchant',
       detail: merchant ? merchant.label : 'receiver is not on the list' },
-    { id: 'memo', ok: Boolean(memo && memo.chainId === CHAIN_ID && same(memo.pool, deployment.pool)),
+    { id: 'memo', ok: Boolean(memo && memo.chainId === CHAIN_ID && deployment.pool && same(memo.pool, deployment.pool)),
+      na: Boolean(memo && !deployment.pool),
       label: 'Memo names this pool and a BNB Chain payee',
-      detail: memo ? `payee ${memo.payee}` : 'no Tearoff memo' },
+      detail: memo ? (deployment.pool ? `payee ${memo.payee}` : `payee ${memo.payee}; no pool is deployed here to compare with ${memo.pool}`) : 'no Tearoff memo' },
   ]
   return { rows, memo, merchant, confirmations, ok: rows.every((r) => r.ok) }
 }
 
-/** HMAC over the output position, so a BNB Chain observer cannot find the Zcash transaction. */
-export async function claimKey(secret, { txid, pool, index }) {
-  const key = await crypto.subtle.importKey('raw', secret, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
-  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${txid}:${pool}:${index}`))
-  return '0x' + Array.from(new Uint8Array(mac), (x) => x.toString(16).padStart(2, '0')).join('')
-}
+const hex = (bytes) => '0x' + Array.from(new Uint8Array(bytes), (x) => x.toString(16).padStart(2, '0')).join('')
+const sha256 = async (parts) => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(parts.join('|'))))
+
+/**
+ * One claim per Zcash output, in any browser and for any treasurer: the key depends only on the
+ * receipt. It includes the one-output key, so a BNB Chain observer cannot compute it from the chain.
+ */
+export const claimKey = ({ txid, pool, index, ock }) => sha256(['tearoff-claim', ock, txid, pool, index])
+
+/** What the BAS record says about the Zcash side without publishing it. Salted by the one-output key. */
+export const commitment = ({ txid, pool, index, ock }, { zatoshi, receiver }) =>
+  sha256(['tearoff-commit', ock, txid, pool, index, zatoshi, receiver])
+
+/** tUSD base units for a ZEC amount at the pool's fixed rate. */
+export const quote = (zatoshi, tokensPerZec) => (BigInt(zatoshi) * BigInt(tokensPerZec)) / 100_000_000n
