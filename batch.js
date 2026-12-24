@@ -38,7 +38,11 @@ export function totals(rows) {
   return t
 }
 
-export const CSV_COLUMNS = ['line', 'status', 'reason', 'merchant', 'memo', 'payee', 'amount_taz', 'amount_tusd', 'txid', 'shielded_pool', 'output_index']
+/** The counted_ columns are empty for rows left out of the total, so summing one gives the page's total. */
+export const CSV_COLUMNS = ['line', 'status', 'reason', 'merchant', 'memo', 'payee', 'amount_taz', 'amount_tusd', 'counted_taz', 'counted_tusd', 'txid', 'shielded_pool', 'output_index', 'bas_record']
+
+const counted = (r) => (r.status === 'valid' || r.status === 'reimbursed'
+  ? { ...r, counted_taz: r.amount_taz, counted_tusd: r.amount_tusd } : r)
 
 /** Spreadsheets run a cell that starts like a formula, so such a cell is prefixed with an apostrophe. */
 export function csvCell(value) {
@@ -46,5 +50,5 @@ export function csvCell(value) {
   return `"${(/^[=+\-@\t\r\n]/.test(s) ? `'${s}` : s).replaceAll('"', '""')}"`
 }
 
-export const toCsv = (rows) => [CSV_COLUMNS, ...rows.map((r) => CSV_COLUMNS.map((c) => r[c]))]
+export const toCsv = (rows) => [CSV_COLUMNS, ...rows.map(counted).map((r) => CSV_COLUMNS.map((c) => r[c]))]
   .map((cells) => cells.map(csvCell).join(',') + '\r\n').join('')

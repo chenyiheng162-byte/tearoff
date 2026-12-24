@@ -321,7 +321,7 @@ async function batchRow({ line, text }, fetched) {
     if (poolError) return { ...row, status: 'unchecked', reason: `pool ${poolError}` }
     const failed = rows.filter((r) => !r.ok && !r.na)
     if (failed.length) return { ...row, status: 'rejected', reason: failed.map((r) => `${r.label}: ${r.detail}`).join('; ') }
-    return { ...row, status: paid ? 'reimbursed' : 'valid', reason: '' }
+    return { ...row, status: paid ? 'reimbursed' : 'valid', reason: '', bas_record: paid }
   } catch (e) {
     return { ...row, status: 'rejected', reason: errorText(e) }
   }
@@ -336,6 +336,14 @@ function clearBatch() {
   $('batchCsv').hidden = true
   $('batchCsv').removeAttribute('href')
   $('batchCheck').disabled = false
+}
+
+/** A payment makes the statuses above it out of date, so the old CSV is withdrawn until the next check. */
+function batchOutdated() {
+  if ($('batchCsv').hidden) return
+  $('batchCsv').hidden = true
+  $('batchCsv').removeAttribute('href')
+  $('batchSummary').textContent = 'A receipt was reimbursed after this check. Press Check all again for current totals and a CSV.'
 }
 
 async function checkBatch() {
@@ -443,6 +451,7 @@ async function reimburse() {
       pub.readContract({ address: deployment.token, abi: tokenAbi, functionName: 'balanceOf', args: [result.memo.payee] }),
     ])
     $('pay').textContent = 'Already reimbursed'
+    batchOutdated()
     out.replaceChildren(
       el('p', { className: 'good', textContent: 'Reimbursed once.' }),
       el('dl', {},
@@ -482,6 +491,12 @@ async function main() {
   }
   const example = await json('example.json')
   $('hero').hidden = !example
+  $('batchExample').hidden = !example
+  $('batchExample').onclick = () => {
+    const r = example.receipt
+    $('batch').value = [r, r, r.slice(0, -1) + (r.endsWith('0') ? '1' : '0')].join('\n')
+    checkBatch()
+  }
   $('example').onclick = () => {
     $('receipt').value = example.receipt
     $('checks').scrollIntoView({ behavior: 'smooth', block: 'center' })
