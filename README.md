@@ -1,6 +1,6 @@
 # Tearoff
 
-**Pay privately. Get paid back. Show one payment, not your wallet.**
+**Pay privately. Get paid back. Show the treasurer one payment, not your wallet.**
 
 You bought hosting, a domain or a day of design work for a DAO and paid in shielded ZEC.
 To be reimbursed you currently send a screenshot (easy to fake) or your viewing key (exposes
@@ -9,7 +9,7 @@ opens that payment and nothing else; the treasurer then reimburses once from a p
 
 Built for the BNB Chain Privacy Hackathon, Shielded Labs x NoirWallet track. Built with AI assistance.
 
-- **Live demo:** https://chenyiheng162-byte.github.io/tearoff/ (press **Run the whole flow**, no wallet needed)
+- **Live demo:** https://chenyiheng162-byte.github.io/tearoff/ (press **Replay the whole flow**, no wallet needed: it re-checks a finished testnet payment and pays nothing new)
 - **Video** (85 s, silent, English captions, recorded from the hosted page on public testnets): https://github.com/chenyiheng162-byte/tearoff/releases/download/v0.1.0/tearoff-demo.mp4
 - **On chain:** [Zcash testnet payment](https://testnet.zecblock.com/tx/cca9ef317a01dc53e901d06d51c74cacb1757a42ccc1578412e5e93c0edddc39) ·
   [reimbursement on BSC testnet](https://testnet.bscscan.com/tx/0x1dd303c3511e9463ace3a5837f265948b94abfd2ecef2111d044b1f4b8161128) ·
@@ -18,11 +18,15 @@ Built for the BNB Chain Privacy Hackathon, Shielded Labs x NoirWallet track. Bui
 ## Who it is for, and what BNB Chain gets
 
 DAOs, grant programs and small teams that hold their budget in stablecoins on BNB Chain and have
-contributors who pay bills in shielded ZEC. Without this, the choice is a screenshot or handing over a
-viewing key.
+contributors who pay bills in shielded ZEC. A screenshot is easy to fake and a viewing key exposes the whole
+account. Disclosing a single Zcash payment instead is not new ([prior work](#prior-work)); Tearoff adds the
+reimbursement: the payment names a BNB Chain payee, the pool refuses a second claim for it, and each payout
+leaves a BNB Attestation Service record.
 
 - **For the contributor:** ZEC stays usable for real expenses without exposing balance or history.
-- **For the treasury:** it checks the payment itself, pays at most once per Zcash output, and keeps a
+- **For the treasury:** the treasurer's browser checks the payment, and the pool refuses a second claim with
+  the same claim key. The pool contract does not verify Zcash, so a treasurer who enters a made-up key could
+  still pay twice ([limits](#limits)). Payouts made through the pool leave a
   ledger other people can read on BNB Chain.
 - **For BNB Chain:** the payout happens there: stablecoin transfers from a BNB pool and a BNB
   Attestation Service record per claim.
@@ -40,7 +44,7 @@ npm ci
 npm run demo        # forks BSC testnet locally, deploys the pool, serves http://localhost:4173
 ```
 
-Open the page and press **Check a real Zcash testnet payment**, then **Reimburse** (or **Run the whole
+Open the page and press **Check a real Zcash testnet payment**, then **Reimburse** (or **Replay the whole
 flow** to see every step at once). Open the same
 page in another browser and check the payment again: it shows **Already reimbursed**, with the BAS
 record checked against the receipt. **Change one character of the key**: nothing opens.

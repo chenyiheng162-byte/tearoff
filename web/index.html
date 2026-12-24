@@ -10,10 +10,11 @@
 <body>
 <header>
   <h1>Tearoff</h1>
-  <p class="lede">Pay privately in shielded Zcash. Get paid back on BNB Chain. Show one payment, not your wallet.</p>
+  <p class="lede">Pay privately in shielded Zcash. Get paid back on BNB Chain. Show the treasurer one payment, not your wallet.</p>
+  <p class="fine"><a href="https://github.com/chenyiheng162-byte/tearoff">Source code and README</a> · <a href="https://github.com/chenyiheng162-byte/tearoff/releases/download/v0.1.0/tearoff-demo.mp4">85-second video (MP4 download)</a></p>
   <p id="mode" class="mode">Loading…</p>
   <div id="hero" hidden>
-    <button id="tour">Run the whole flow (no wallet)</button>
+    <button id="tour">Replay the whole flow (no wallet)</button>
     <button id="example" class="ghost">Check a real Zcash testnet payment</button>
     <span class="fine">Replays a finished testnet payment and its reimbursement: every check runs again in your browser, and nothing new is paid.</span>
     <ol id="steps" aria-live="polite"></ol>
@@ -91,7 +92,7 @@
   <p class="fine">Pool: <code id="poolAddr"></code>. Public on BNB Chain: payee and tUSD amount (which reveals the ZEC amount at the fixed rate). Not published: merchant, memo, transaction id; the record holds a commitment salted with the one-output key.</p>
 </section>
 </main>
-<footer>Built with AI assistance. Single-output disclosure with an outgoing cipher key is established Zcash protocol behaviour and has been demonstrated before (see the README).</footer>
+<footer>Built with AI assistance. Single-output disclosure with an outgoing cipher key is established Zcash protocol behaviour and has been demonstrated before (see <a href="https://github.com/chenyiheng162-byte/tearoff#prior-work">prior work</a>).</footer>
 <script type="module" src="bundle.js"></script>
 </body>
 </html>

@@ -46,7 +46,7 @@ try {
   await shot('A screenshot is easy to fake. A viewing key shows everything. Tearoff shows ONE payment.', 4.5)
   // 2. whole flow
   await flash('#tour')
-  await shot('Live page, public testnets, no wallet.\nPress "Run the whole flow".', 2.5)
+  await shot('Live page, public testnets, no wallet.\nPress "Replay the whole flow".', 2.5)
   const steps = (n) => page.waitForFunction((k) => document.querySelectorAll('#steps li').length >= k, { timeout: 150000 }, n)
   await page.click('#tour')
   await steps(1)
