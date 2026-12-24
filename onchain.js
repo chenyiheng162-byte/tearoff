@@ -3,10 +3,11 @@
 // Source A: a lightwalletd (the server that also gave us the transaction bytes): compact block.
 // Source B: a full node run by someone else, over JSON-RPC: the block's txid list and raw header.
 // This file re-hashes the header and the txid Merkle tree itself (no trust in either for the maths),
-// then ties the opened output to the commitment listed in that block.
+// checks the block's proof of work, then ties the opened output to the commitment listed in that block.
 //
-// What it does NOT do: check the Equihash solution or that this is the best chain. Zcash testnet
-// runs at minimum difficulty, so proof of work proves little there anyway.
+// What it does NOT do: check that this is the chain with the most work, or the zero-knowledge proofs in
+// the block. Zcash testnet allows very easy blocks, so its proof of work costs far less to fake than mainnet's.
+import { validSolution } from './equihash.js'
 import { bytesToHex, hexToBytes } from './lightwalletd.js'
 
 const sha256d = async (bytes) => new Uint8Array(await crypto.subtle.digest('SHA-256', await crypto.subtle.digest('SHA-256', bytes)))
@@ -37,10 +38,14 @@ export async function merkleRoot(txids) {
   return display(level[0])
 }
 
-/** True if the block hash is within the target its own header declares. */
+/** Easiest target Zcash testnet allows (powLimit 2^251 - 1 in its chain parameters). */
+const POW_LIMIT = (1n << 251n) - 1n
+
+/** True if the block hash is within the target its own header declares, and that target is an allowed one. */
 export function meetsTarget(hash, bits) {
+  if (bits & 0x800000) return false
   const target = BigInt(bits & 0x7fffff) << BigInt(8 * ((bits >>> 24) - 3))
-  return BigInt(`0x${hash}`) <= target
+  return target <= POW_LIMIT && BigInt(`0x${hash}`) <= target
 }
 
 /** One JSON-RPC call to the full node. The public gateway allows only a few calls a minute. */
@@ -85,12 +90,17 @@ export async function crossCheck({ txid, raw, pool, index, height, compact, node
     const fields = headerFields(node.header)
     const hashed = (await headerHash(node.header)) === compact.hash
     const rooted = (await merkleRoot(node.txids)) === fields.merkleRoot
-    const work = meetsTarget(compact.hash, fields.bits)
     facts.time = fields.time
     facts.merkleRoot = fields.merkleRoot
-    row('header', hashed && rooted && work && node.txids.includes(txid), 'Block header re-hashed in this browser',
+    row('header', hashed && rooted && node.txids.includes(txid), 'Block header re-hashed in this browser',
       !hashed ? 'the header does not hash to the block hash' : !rooted ? 'the txid list does not match the header Merkle root'
-        : !work ? 'the hash is above the header target' : `header gives the block hash, its Merkle root covers this txid (${node.txids.length} in the block)`)
+        : `header gives the block hash, its Merkle root covers this txid (${node.txids.length} in the block)`)
+
+    const target = meetsTarget(await headerHash(node.header), fields.bits)
+    const solved = validSolution(hexToBytes(node.header))
+    row('work', target && solved, 'Proof of work checked in this browser',
+      !solved ? 'the Equihash solution is not valid for this header' : !target ? 'the hash misses the header target, or the target is easier than testnet allows'
+        : 'valid Equihash (200, 9) solution, hash within the header target')
 
     row('depth', node.confirmations >= minConfirmations, 'Depth on the full node',
       `${node.confirmations} confirmation(s), ${minConfirmations} required`)

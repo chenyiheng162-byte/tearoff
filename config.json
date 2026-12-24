@@ -2,7 +2,7 @@
   "lightwalletd": "https://zcash-testnet.chainsafe.dev",
   "rpc": "https://bsc-testnet-rpc.publicnode.com",
   "fullNode": "https://zcash-testnet.gateway.tatum.io",
-  "minConfirmations": 1,
+  "minConfirmations": 10,
   "merchants": [
     {
       "label": "Test hosting co. (demo merchant)",

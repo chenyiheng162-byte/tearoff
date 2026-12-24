@@ -53,10 +53,10 @@
     <button id="flip" class="ghost">Change one character of the key</button>
   </div>
   <ul id="checks"></ul>
-  <details id="hand" hidden>
+  <details id="handCheck" hidden>
     <summary>Check it yourself, without this page</summary>
     <dl id="handFacts"></dl>
-    <p class="fine">Public full node, anonymous, about 5 calls a minute. The second command returns the transaction bytes that hold the commitment. The repository also has <code>node scripts/verify-onchain.mjs &lt;receipt&gt;</code>. Not checked: the Equihash solution, or that this is the best chain.</p>
+    <p class="fine">Public full node, anonymous, about 5 calls a minute. Compare with the values above: the first command prints the block hash and confirmations, the second the block hash and commitments that the node lists for this transaction. The repository also has <code>node scripts/verify-onchain.mjs &lt;receipt&gt;</code>. Not checked: that this is the chain with the most work.</p>
     <pre id="handCmds"></pre>
   </details>
   <div id="seen" hidden>
