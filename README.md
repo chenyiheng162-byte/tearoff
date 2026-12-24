@@ -55,6 +55,9 @@ The paying account must spend from its **Orchard/Ironwood** balance. A payment f
 would use a different outgoing viewing key and Tearoff would not find it (inferred from the protocol,
 not tested).
 
+The page talks to Noir Wallet through the official `@noir-wallet/sdk`. It does not use the
+`zcash-wallet-adapter` package that the track page links to.
+
 ## What has actually been run
 
 | Piece | Status |
@@ -82,6 +85,8 @@ npm run test:ui     # page; needs Google Chrome
 - Public on BNB Chain: payee, tUSD amount (so, at the fixed rate, the ZEC amount) and time.
   Merchant, memo and Zcash txid are not published.
 - "Mined" is what the lightwalletd server reports; a treasurer who distrusts it should run their own.
+- The lightwalletd server sees which transaction ids a browser asks for, and the BNB RPC server sees
+  which claim keys it looks up.
 - An OCK that opens an output shows the holder has the sender's view of it, not who they are.
 - A payer and merchant who collude (kickback) are not detected. The demo rate and tUSD are fake.
 
@@ -113,4 +118,4 @@ example payment and writes both into `web/deployment.testnet.json`; the hosted p
 payment as reimbursed, with the BscScan transaction and the matching BAS record. Only the pool's
 treasurer can pay further receipts. It is safe to run again if it stops half way.
 
-MIT licence.
+MIT licence. Third-party code in the committed builds is listed in [NOTICE.md](NOTICE.md).
