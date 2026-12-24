@@ -20,9 +20,28 @@ let browser, demo
 before(async () => { browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--mute-audio'] }) })
 after(async () => { await browser?.close(); demo?.stop() })
 
+// The public full node allows about 5 calls a minute, so here the page gets its SAVED real answers
+// (fixtures/onchain.json). lightwalletd and BSC are still asked live. `npm run verify` is the live check.
+const saved = read('../fixtures/onchain.json')
+let nodeDown = false
+async function replay(page) {
+  await page.setRequestInterception(true)
+  page.on('request', (req) => {
+    if (!req.url().startsWith(saved.fullNode)) return void req.continue()
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type' }
+    if (req.method() === 'OPTIONS') return void req.respond({ status: 204, headers })
+    if (nodeDown) return void req.respond({ status: 429, headers })
+    const { method } = JSON.parse(req.postData())
+    const { hash, confirmations, txids, header } = saved.node
+    const result = method === 'getblock' ? { hash, confirmations, tx: txids } : header
+    req.respond({ status: 200, headers, contentType: 'application/json', body: JSON.stringify({ result }) })
+  })
+}
+
 /** A page in its own browser context: separate storage, like another browser. */
 async function open(url, mock) {
   const page = await (await browser.createBrowserContext()).newPage()
+  await replay(page)
   if (mock) await page.evaluateOnNewDocument(noirMock, mock)
   await page.goto(url)
   await page.waitForSelector('body[data-ready]')
@@ -39,7 +58,8 @@ test('static page without a deployment: the real receipt is checked, not rejecte
     await page.click('#example')
     await page.waitForSelector('#seen:not([hidden])', { timeout: 120000 })
     assert.equal((await page.$$('#checks li.bad')).length, 0)
-    assert.equal((await page.$$('#checks li.ok')).length, 3)
+    assert.equal((await page.$$('#checks li.ok')).length, 7)
+    assert.match(await text(page, '#hand'), /Check it yourself/)
     assert.match(await text(page, '#checks li.na'), /no pool is deployed/)
     assert.equal(await page.$eval('#pay', (b) => b.disabled), true)
   } finally {
@@ -72,7 +92,9 @@ test('one button runs the whole flow', async () => {
   const page = await open(demo.url)
   await page.click('#tour')
   await page.waitForSelector('#steps[data-done]', { timeout: 120000 })
-  assert.equal((await page.$$('#steps li')).length, 5)
+  assert.equal((await page.$$('#steps li')).length, 6)
+  assert.match(await text(page, '#steps'), /re-hashed the header and matched the output commitment/)
+  assert.match(await text(page, '#order'), /^ok: Zcash block/)
   assert.equal((await page.$$('#steps li.bad')).length, 0)
   assert.match(await text(page, '#steps'), /local fork already reimbursed/)
   await page.click('#again')
@@ -136,6 +158,26 @@ test('batch of three (one repeat, one broken): only one is counted and the CSV s
   } finally {
     fresh.stop()
     // stop() removes deployment.local.json; put the shared demo's file back for the tests that follow.
+    writeFileSync(new URL('../web/deployment.local.json', import.meta.url), JSON.stringify({ ...demo.deployment, local: true, rpc: demo.rpc }, null, 2) + '\n')
+  }
+})
+
+test('without the second source the receipt cannot be paid, and a batch says not checked', async () => {
+  const fresh = await startDemo({ rpcPort: 8546, webPort: 4174 })
+  nodeDown = true
+  try {
+    const page = await open(fresh.url)
+    await page.click('#example')
+    await page.waitForSelector('#seen:not([hidden])', { timeout: 120000 })
+    assert.match(await text(page, '#checks li.bad'), /rate limited/)
+    assert.equal(await page.$eval('#pay', (b) => b.disabled), true)
+    assert.deepEqual((await batch(page, [fx.receipt])).rows, ['unchecked'])
+    nodeDown = false // the failure is not remembered
+    await page.click('#open')
+    await page.waitForSelector('#pay:not([disabled])', { timeout: 120000 })
+  } finally {
+    nodeDown = false
+    fresh.stop()
     writeFileSync(new URL('../web/deployment.local.json', import.meta.url), JSON.stringify({ ...demo.deployment, local: true, rpc: demo.rpc }, null, 2) + '\n')
   }
 })

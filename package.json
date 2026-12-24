@@ -7,9 +7,10 @@
   "scripts": {
     "build:core": "scripts/build-core.sh",
     "build": "node scripts/build.mjs",
-    "test": "node --test --test-concurrency=1 test/core.test.mjs test/pool.test.mjs",
+    "test": "node --test --test-concurrency=1 test/core.test.mjs test/onchain.test.mjs test/pool.test.mjs",
     "test:ui": "node --test --test-concurrency=1 test/ui.test.mjs",
     "test:noir": "node test/noir-extension.mjs",
+    "verify": "node scripts/verify-onchain.mjs",
     "demo": "node scripts/demo.mjs",
     "deploy": "node scripts/deploy.mjs"
   },

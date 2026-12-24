@@ -73,7 +73,8 @@ block 4778785.
    It can see the whole account; the page uses it for this derivation and does not store or send it.
 3. The treasurer's browser downloads the transaction from a public lightwalletd (gRPC-web),
    recomputes the txid, opens the output (`try_output_recovery_with_ock`) and checks: mined,
-   listed merchant, memo names this pool, within the cap.
+   listed merchant, memo names this pool, within the cap. It then takes a second look at the chain
+   (below), and the **Reimburse** button stays off unless both agree.
 4. `TearoffPool.reimburse` pays a demo stablecoin to the payee named in the memo and writes a record
    to the **BNB Attestation Service**: claim key, payee, tUSD amount and a commitment to the ZEC
    amount and merchant, salted with the OCK.
@@ -90,12 +91,32 @@ The page talks to Noir Wallet through the official `@noir-wallet/sdk`, not the
 the SDK offers `exportViewingKey()`, and the adapter's Noir source had no such method when checked on
 24 December 2026.
 
+## Checking the payment on chain, without taking one server's word
+
+| Row on the page | What is compared |
+|---|---|
+| Second source | A full node run by another operator (Tatum's public Zcash testnet gateway, JSON-RPC) has the txid in the same block, with the same block hash as the lightwalletd's compact block. |
+| Header re-hashed | The browser double-SHA-256s the raw header to get that block hash, rebuilds the txid Merkle root from the block's txid list and compares it with the header's. |
+| Depth | Confirmations reported by the full node (`minConfirmations` in `web/config.json`, 1 for this demo). |
+| Disclosed output | The note commitment (`cmx`) listed at that output position in the block is in the transaction bytes, and the key stops opening the output if one bit of it is changed. |
+
+**Check it yourself, without this page** under the checks shows the block hash, Merkle root, `cmx`
+and two `curl` commands. From a checkout, `npm run verify -- <receipt>` (default: the example) runs the
+same four checks in Node and then asks the BNB testnet pool whether the receipt was already paid.
+For a paid receipt the page also shows that the BNB record is later than the Zcash block.
+
+Not checked: the Equihash solution, or that this block is on the chain with the most work. Zcash
+testnet runs at minimum difficulty, so proof of work says little there; before real use a treasurer
+should run their own node. The public full node allows about 5 calls a minute without an account and
+each block takes 2, so a batch spanning many blocks can show "Not checked"; try again after a minute.
+
 ## What has actually been run
 
 | Piece | Status |
 |---|---|
 | Real shielded (Ironwood) payment on Zcash testnet with the Tearoff memo | done, see `fixtures/payment.json` |
 | Opening that output from its OCK, and re-deriving the OCK from the payer's viewing key | tested (`test/core.test.mjs`) |
+| The four chain checks, on the real block 4778785 | run live against both public sources (page in headless Chrome, and `npm run verify`); tampered answers are tested offline against saved real answers (`test/onchain.test.mjs`). The page tests replay the saved full-node answers because of its rate limit |
 | Pool rules, one claim per output, BAS record, resumable deploy | tested on a **local fork** of BSC testnet with the real BAS contract (`test/pool.test.mjs`) |
 | The page: one-button flow on the fork and on the public deployment, second claim refused by the public pool (simulated with `eth_call`, nothing sent), two browsers, empty input | tested in headless Chrome (`test/ui.test.mjs`) |
 | Batch check of receipts and CSV export (at most 50 lines) | tested: splitting, duplicates, totals and CSV escaping (`test/core.test.mjs`); three receipts, one repeated and one broken, on a local fork in headless Chrome (`test/ui.test.mjs`) |
@@ -105,7 +126,8 @@ the SDK offers `exportViewingKey()`, and the adapter's Noir source had no such m
 | Deployment to public BSC testnet | **done** on 24 December 2026: pool [`0xe7890Ed408b73A34518b813704dAccB866eC122f`](https://testnet.bscscan.com/address/0xe7890Ed408b73A34518b813704dAccB866eC122f), reimbursement of the example payment [`0x1dd303c3…`](https://testnet.bscscan.com/tx/0x1dd303c3511e9463ace3a5837f265948b94abfd2ecef2111d044b1f4b8161128). The same payment cannot be claimed again |
 
 ```bash
-npm test            # core and pool
+npm test            # core, chain checks and pool
+npm run verify      # live check of a receipt against public nodes
 npm run test:ui     # page; needs Google Chrome
 ```
 
@@ -125,8 +147,9 @@ NOIR_EXTENSION=<checkout>/packages/extension/e2e-dist/testnet-build-check npm ru
   to anyone holding the receipt.
 - Public on BNB Chain: payee, tUSD amount (so, at the fixed rate, the ZEC amount) and time.
   Merchant, memo and Zcash txid are not published.
-- "Mined" is what the lightwalletd server reports; a treasurer who distrusts it should run their own.
-- The lightwalletd server sees which transaction ids a browser asks for, and the BNB RPC server sees
+- Two public servers agreeing is not consensus verification: see "Checking the payment on chain".
+- The lightwalletd server sees which transaction ids and blocks a browser asks for, the full node sees
+  the block heights (and the txid only if you run the hand-check command), and the BNB RPC server sees
   which claim keys it looks up.
 - An OCK that opens an output shows the holder has the sender's view of it, not who they are.
 - A payer and merchant who collude (kickback) are not detected. The demo rate and tUSD are fake.
