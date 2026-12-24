@@ -99,10 +99,10 @@ the SDK offers `exportViewingKey()`, and the adapter's Noir source had no such m
 | Header re-hashed | The browser double-SHA-256s the raw header to get that block hash, rebuilds the txid Merkle root from the block's txid list and compares it with the header's. |
 | Proof of work | The browser verifies the block's Equihash (200, 9) solution (`web/equihash.js`) and that the hash is within the header's target, which must not be easier than testnet allows. |
 | Depth | Confirmations reported by the full node. At least 10 (`minConfirmations` in `web/config.json`), the number [ZIP 315](https://zips.z.cash/zip-0315) recommends before relying on funds from someone else; about 13 minutes. |
-| Disclosed output | The note commitment (`cmx`) listed at that output position in the block is in the transaction bytes, and the key stops opening the output if one bit of it is changed. |
+| Disclosed output | The note commitment (`cmx`) listed for that output position in the lightwalletd's compact block is in the transaction bytes (whose txid the full node lists in the block), and the key stops opening the output if one bit of it is changed. |
 
-**Check it yourself, without this page** under the checks shows the block hash, Merkle root, `cmx`
-and two `curl` commands that print the same values from the full node. From a checkout, `npm run verify -- <receipt>` (default: the example) runs the
+**Check it yourself, without this page** under the checks shows the block hash, Merkle root, `cmx`,
+ephemeral key and two `curl` commands that print the same values from the full node. From a checkout, `npm run verify -- <receipt>` (default: the example) runs the
 same five checks in Node and then asks the BNB testnet pool whether the receipt was already paid.
 For a paid receipt the page also shows that the BNB record is later than the Zcash block.
 

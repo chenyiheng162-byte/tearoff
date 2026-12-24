@@ -221,8 +221,8 @@ function showHandCheck(receipt, facts) {
     [`Output ${receipt.index} (${receipt.pool}) commitment cmx`, facts.cmx], ['Ephemeral key', facts.epk],
   ].flatMap(([k, v]) => [el('dt', { textContent: k }), el('dd', { textContent: v ?? '(not found)' })]))
   $('handCmds').textContent = [
-    `${call('getblock', [String(facts.height), 1])} | grep -oE '"(hash|confirmations)": ?[^,]+'`,
-    `${call('getrawtransaction', [receipt.txid, 1])} | grep -oE '"(blockhash|cmx)": ?"[0-9a-f]+"'`,
+    `${call('getblock', [String(facts.height), 1])} | grep -oE '"(hash|merkleroot|confirmations)": ?[^,]+'`,
+    `${call('getrawtransaction', [receipt.txid, 1])} | grep -oE '"(blockhash|cmx|ephemeralKey)": ?"[0-9a-f]+"'`,
   ].join('\n\n')
   $('handCheck').hidden = false
 }
@@ -455,7 +455,7 @@ async function tour(example) {
 
     step(second.every((r) => r.ok)
       ? `Zcash: a second operator's full node has it in block ${facts.height}, ${facts.confirmations} deep; this browser re-hashed the header, checked its proof of work and matched the output commitment.`
-      : 'Zcash: the second source could not be asked just now (public rate limit), so this run is not cross-checked.')
+      : 'Zcash: the second source could not be asked just now (rate limit or network), so this run is not cross-checked.')
 
     if (!deployment) step('BNB Chain: no pool is deployed for this page, so there is nothing to compare.')
     else if (paid && $('recordMatch')?.textContent.startsWith('yes')) {
