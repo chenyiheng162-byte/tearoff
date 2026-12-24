@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tearoff: pay private, get paid back</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Tearoff</h1>
+  <p class="lede">Pay private in shielded Zcash. Get paid back on BNB Chain. Show one payment, not your wallet.</p>
+  <p id="mode" class="mode">Loading…</p>
+  <p class="fine">Testnet only. tUSD has no value. The BNB contract does not verify Zcash: the treasurer, who is spending the money, opens the disclosed output in this browser.</p>
+</header>
+
+<main>
+<section>
+  <h2><span>1</span> Contributor</h2>
+  <p>Pay the merchant from a shielded wallet, with this memo. It ties the payment to one pool and to your BNB address.</p>
+  <label>Merchant (testnet)<code id="merchant"></code></label>
+  <label>Your BNB Chain address<input id="payee" spellcheck="false" placeholder="0x…"></label>
+  <label>Memo to send<code id="memo"></code></label>
+  <div class="row">
+    <label class="narrow">Amount (TAZ)<input id="amount" value="0.01"></label>
+    <button id="noir" class="ghost">Pay with Noir Wallet</button>
+  </div>
+  <p class="fine" id="noirStatus">Noir adapter wired through @noir-wallet/sdk, but not tested against the extension.</p>
+  <hr>
+  <label>Transaction id<input id="txid" spellcheck="false"></label>
+  <label>Your unified full viewing key (stays in this browser; use a test wallet)<input id="ufvk" type="password" autocomplete="off" spellcheck="false" placeholder="uviewtest1…"></label>
+  <button id="tear">Tear off the receipt</button>
+  <div id="receipts"></div>
+</section>
+
+<section>
+  <h2><span>2</span> Treasurer</h2>
+  <label>Receipt<textarea id="receipt" rows="3" spellcheck="false" placeholder="tearoff1.…"></textarea></label>
+  <div class="row">
+    <button id="open">Open receipt</button>
+    <button id="example" class="ghost" hidden>Load a real testnet example</button>
+    <button id="flip" class="ghost">Change one character of the key</button>
+  </div>
+  <ul id="checks"></ul>
+  <div id="seen" hidden>
+    <div class="columns">
+      <div class="stub">
+        <h3>The treasurer sees</h3>
+        <dl><dt>Amount</dt><dd id="seenAmount"></dd><dt>Paid to</dt><dd id="seenTo"></dd><dt>Memo</dt><dd id="seenMemo"></dd></dl>
+      </div>
+      <div class="stub hidden-side">
+        <h3>Not handed over</h3>
+        <ul><li>Your balance</li><li>Your other payments</li><li>Your incoming funds</li><li>Your viewing key</li></ul>
+      </div>
+    </div>
+  </div>
+  <button id="pay" disabled>Reimburse</button>
+  <div id="payResult"></div>
+  <p class="fine">Pool: <code id="poolAddr"></code>. Public on BNB Chain: payee, amount (which reveals the ZEC amount at the fixed rate) and merchant hash. The claim key is secret-keyed, so it does not name the Zcash transaction.</p>
+</section>
+</main>
+<footer>Built with AI assistance. Single-output disclosure with an outgoing cipher key is established Zcash protocol behaviour and has been demonstrated before (see the README).</footer>
+<script type="module" src="bundle.js"></script>
+</body>
+</html>

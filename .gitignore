@@ -1,0 +1,7 @@
+node_modules/
+core/target/
+video/frames/
+.env*
+*.key
+video/frames/
+web/deployment.local.json

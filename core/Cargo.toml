@@ -1,0 +1,33 @@
+[package]
+name = "tearoff-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+orchard = { version = "=0.17.0", default-features = false, features = ["std"] }
+zcash_note_encryption = "=0.5.1"
+zcash_primitives = { version = "=0.32.1", default-features = false, features = ["std"] }
+zcash_protocol = { version = "=0.12.1", default-features = false, features = ["std"] }
+zcash_address = "=0.15.1"
+serde_json = "1"
+hex = "0.4"
+
+# Only the command-line tool signs; the browser module never sees a spending key.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pczt = { version = "=0.11.0", default-features = false, features = ["std", "orchard", "signer"] }
+rand = { version = "0.10", default-features = false, features = ["sys_rng"] }
+zip32 = "0.3"
+
+# Low optimisation keeps a cold build short; opening one output costs milliseconds either way.
+[profile.release]
+opt-level = 1
+codegen-units = 16
+panic = "abort"
+strip = true
+
+[workspace]
