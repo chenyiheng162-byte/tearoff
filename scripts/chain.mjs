@@ -66,8 +66,9 @@ export const chainFor = (rpc) =>
 
 /** Starts `anvil` as a fork of BSC testnet. Only the process started here is ever stopped. */
 export async function startFork(port = 8545) {
-  const bin = join(ROOT, 'node_modules/.bin/anvil')
-  const child = spawn(bin, ['--fork-url', TESTNET_RPC, '--port', String(port), '--chain-id', '97', '--silent'], {
+  // Not node_modules/.bin/anvil: on Linux npm drops that link, because two packages claim the same name.
+  const bin = join(ROOT, 'node_modules/@foundry-rs/anvil/bin.mjs')
+  const child = spawn(process.execPath, [bin, '--fork-url', TESTNET_RPC, '--port', String(port), '--chain-id', '97', '--silent'], {
     stdio: ['ignore', 'ignore', 'inherit'],
   })
   const rpc = `http://127.0.0.1:${port}`
