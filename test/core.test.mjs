@@ -2,6 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { CSV_COLUMNS, csvCell, markDuplicates, splitReceipts, toCsv, totals } from '../web/batch.js'
 import { loadCore } from '../web/core.js'
 import { decodeReceipt, encodeReceipt, parseMemo } from '../web/protocol.js'
 
@@ -55,4 +56,24 @@ test('the published throwaway viewing key re-derives the example receipt (the pa
   const { outputs } = core({ op: 'disclose', tx: fx.raw, ufvk: example.ufvk })
   const [paid] = outputs.filter((o) => !o.change)
   assert.equal(example.receipt, encodeReceipt({ txid: example.txid, ...paid }))
+})
+
+test('batch: a paste is split per receipt, repeats count once, and only passing receipts are summed', () => {
+  assert.deepEqual(splitReceipts(`\n ${fx.receipt} ${fx.receipt}\r\nnot one\n\nhosting: ${fx.receipt}\n`),
+    [{ line: 2, text: fx.receipt }, { line: 2, text: fx.receipt }, { line: 3, text: 'not one' }, { line: 5, text: fx.receipt }])
+  const row = (line, status) => ({ line, status, txid: r.txid, pool: r.pool, index: r.index, zatoshi: '1000000', tusd: 400000n })
+  const rows = markDuplicates([row(1, 'rejected'), row(2, 'valid'), row(3, 'valid')])
+  assert.deepEqual(rows.map((x) => x.status), ['rejected', 'valid', 'duplicate'])
+  assert.equal(rows[2].reason, 'same payment as line 2')
+  const t = totals(rows)
+  assert.deepEqual([t.zatoshi, t.tusd, t.dueTusd, t.valid, t.duplicate, t.rejected], [1000000n, 400000n, 400000n, 1, 1, 1])
+})
+
+test('batch: the CSV quotes every cell and defuses cells that start like a formula', () => {
+  for (const s of ['=1+1', '+1', '-1', '@SUM(A1)', '\t=1', '\r=1', '\n=1']) assert.equal(csvCell(s), `"'${s}"`)
+  assert.equal(csvCell('a "b", =c'), '"a ""b"", =c"')
+  assert.equal(csvCell(undefined), '""')
+  const csv = toCsv([{ line: 1, memo: '=HYPERLINK("x")', merchant: '@shop' }])
+  assert.equal(csv.split('\r\n')[0], CSV_COLUMNS.map((c) => `"${c}"`).join(','))
+  assert.ok(csv.includes(`"'@shop","'=HYPERLINK(""x"")"`))
 })

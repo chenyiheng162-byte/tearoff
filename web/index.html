@@ -67,6 +67,15 @@
   </div>
   <button id="pay" disabled>Reimburse</button>
   <div id="payResult"></div>
+  <details id="batchBox">
+    <summary>Check several receipts at once</summary>
+    <label>Receipts, one per line<textarea id="batch" rows="4" spellcheck="false" placeholder="tearoff1.…"></textarea></label>
+    <button id="batchCheck">Check all</button>
+    <p id="batchSummary" aria-live="polite"></p>
+    <ul id="batchList"></ul>
+    <a id="batchCsv" download="tearoff-receipts.csv" hidden>Download CSV</a>
+    <p class="fine">Each receipt is checked on its own; a repeated payment counts once. Reimbursing is still one receipt at a time, above. Statuses are as of the check. The CSV is built in this browser and names merchants and memos, so share it with care.</p>
+  </details>
   <div id="ledgerBox" hidden>
     <h3>Pool ledger, read from the BNB Attestation Service</h3>
     <p class="fine" id="ledgerHead"></p>

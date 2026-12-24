@@ -2,7 +2,7 @@
 // Needs Google Chrome and network access.  npm run test:ui
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, writeFileSync } from 'node:fs'
 import puppeteer from 'puppeteer-core'
 import { startDemo } from '../scripts/demo.mjs'
 import { serve } from '../scripts/serve.mjs'
@@ -14,6 +14,7 @@ const read = (p) => JSON.parse(readFileSync(new URL(p, import.meta.url)))
 const example = read('../web/example.json')
 const fx = read('../fixtures/payment.json')
 const payee = parseMemo(fx.memo).payee
+const r_ock = fx.receipt.split('.').at(-1)
 let browser, demo
 
 before(async () => { browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--mute-audio'] }) })
@@ -93,6 +94,45 @@ test('the page as hosted (public BSC testnet): the flow ends on the real record 
   } finally {
     web.stop()
     demo = await startDemo({ rpcPort: 8549, webPort: 4179 })
+  }
+})
+
+/** Pastes a batch, waits for the verdict and returns the list, the summary and the CSV. */
+async function batch(page, lines) {
+  await page.click('#batchBox summary')
+  await page.$eval('#batch', (n, v) => { n.value = v }, lines.join('\n'))
+  await page.click('#batchCheck')
+  await page.waitForSelector('#batchCsv:not([hidden])', { timeout: 120000 })
+  const csv = await page.$eval('#batchCsv', async (a) => (await (await fetch(a.href)).text()))
+  return { rows: await page.$$eval('#batchList li', (l) => l.map((n) => n.className)), summary: await text(page, '#batchSummary'), csv }
+}
+const flipped = fx.receipt.slice(0, -1) + (fx.receipt.endsWith('0') ? '1' : '0')
+
+test('batch of three (one repeat, one broken): only one is counted and the CSV says why', async () => {
+  const fresh = await startDemo({ rpcPort: 8547, webPort: 4175 })
+  try {
+    const page = await open(fresh.url)
+    const out = await batch(page, [fx.receipt, fx.receipt, flipped])
+    assert.deepEqual(out.rows, ['valid', 'duplicate', 'rejected'])
+    assert.match(out.summary, /^Valid total: 0\.01 TAZ \(0\.4 tUSD\) from 1 receipt.*Still to reimburse: 0\.4 tUSD \(1\).*1 duplicate, 1 rejected, 0 not checked/)
+    const lines = out.csv.trim().split('\r\n')
+    assert.equal(lines.length, 4)
+    assert.match(lines[1], /^"1","valid",""/)
+    assert.match(lines[2], /^"2","duplicate","same payment as line 1"/)
+    assert.match(lines[3], /^"3","rejected",".*does not open/)
+    assert.ok(!out.csv.includes(r_ock), 'the one-output key is not exported')
+    await page.click('#batchList button') // paying stays one receipt at a time
+    await page.waitForSelector('#pay:not([disabled])', { timeout: 120000 })
+    await page.click('#pay')
+    await waitText(page, '#payResult', /Reimbursed once/)
+    await page.click('#batchCheck')
+    await waitText(page, '#batchSummary', /Still to reimburse: 0 tUSD \(0\)\. Already reimbursed: 1/)
+    await page.type('#batch', ' ')
+    assert.equal(await page.$eval('#batchCsv', (a) => a.hidden), true, 'an edited paste drops the old result')
+  } finally {
+    fresh.stop()
+    // stop() removes deployment.local.json; put the shared demo's file back for the tests that follow.
+    writeFileSync(new URL('../web/deployment.local.json', import.meta.url), JSON.stringify({ ...demo.deployment, local: true, rpc: demo.rpc }, null, 2) + '\n')
   }
 })
 

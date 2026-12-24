@@ -44,6 +44,9 @@ Open the page and press **Check a real Zcash testnet payment**, then **Reimburse
 flow** to see every step at once). Open the same
 page in another browser and check the payment again: it shows **Already reimbursed**, with the BAS
 record checked against the receipt. **Change one character of the key**: nothing opens.
+**Check several receipts at once** takes one receipt per line, checks each on its own, counts a repeated
+payment once, sums the valid ones and exports a CSV (cells starting like a spreadsheet formula are
+escaped). Reimbursing stays one receipt at a time.
 **Try to claim it again (dry run)** asks the pool contract, without a transaction, and it refuses.
 
 Use `localhost`, not `127.0.0.1`: Noir Wallet is only injected on https pages and `localhost`.
@@ -94,6 +97,7 @@ the SDK offers `exportViewingKey()`, and the adapter's Noir source had no such m
 | Opening that output from its OCK, and re-deriving the OCK from the payer's viewing key | tested (`test/core.test.mjs`) |
 | Pool rules, one claim per output, BAS record, resumable deploy | tested on a **local fork** of BSC testnet with the real BAS contract (`test/pool.test.mjs`) |
 | The page: one-button flow on the fork and on the public deployment, second claim refused by the public pool (simulated with `eth_call`, nothing sent), two browsers, empty input | tested in headless Chrome (`test/ui.test.mjs`) |
+| Batch check of receipts and CSV export (at most 50 lines) | tested: splitting, duplicates, totals and CSV escaping (`test/core.test.mjs`); three receipts, one repeated and one broken, on a local fork in headless Chrome (`test/ui.test.mjs`) |
 | Noir Wallet buttons (`@noir-wallet/sdk`: pay, viewing key export, BNB address) | pay: **not tested**; export and address: **mock provider only** |
 | Real Noir Wallet extension (2.3.0 testnet build from source, commit `1904b9c`): the page finds its Zcash and BNB Chain providers | tested in headless Chrome (`test/noir-extension.mjs`) |
 | Real extension: address and viewing key approvals, payment, and whether its exported key opens a Noir-sent payment | **not tested**; the script has the approval steps, not yet run |
