@@ -13,8 +13,11 @@
   <p class="lede">Pay private in shielded Zcash. Get paid back on BNB Chain. Show one payment, not your wallet.</p>
   <p id="mode" class="mode">Loading…</p>
   <div id="hero" hidden>
-    <button id="example">Check a real Zcash testnet payment</button>
-    <span class="fine">No wallet needed. It opens one output of a real transaction, in your browser.</span>
+    <button id="tour">Run the whole flow (no wallet)</button>
+    <button id="example" class="ghost">Check a real Zcash testnet payment</button>
+    <span class="fine">A real Zcash testnet payment, derived and opened in your browser.</span>
+    <ol id="steps" aria-live="polite"></ol>
+    <p id="evidence" class="fine"></p>
   </div>
   <p class="fine">Testnet only. tUSD has no value. The BNB contract does not verify Zcash: the treasurer, who is spending the money, opens the disclosed output in this browser.</p>
 </header>

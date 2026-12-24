@@ -242,7 +242,7 @@ async function openReceipt() {
     $('seenTo').textContent = result.merchant?.label ?? short(opened.address)
     $('seenMemo').textContent = opened.memo || '(none)'
     $('seen').hidden = false
-    current = { receipt, opened, result, amount }
+    current = { receipt, opened, result, amount, raw: tx.raw, paid }
     if (paid) {
       $('pay').textContent = 'Already reimbursed'
       await showRecord(paid, receipt, opened)
@@ -253,6 +253,56 @@ async function openReceipt() {
   } catch (e) {
     list.replaceChildren(el('li', { className: 'bad' }, el('b', { textContent: 'Receipt rejected' }), el('span', { textContent: errorText(e) })))
   }
+}
+
+/** The whole flow on the published example, step by step, with each result checked before it is shown. */
+async function tour(example) {
+  const list = $('steps')
+  const step = (text) => list.append(el('li', { textContent: text }))
+  const button = $('tour')
+  button.disabled = true
+  delete list.dataset.done
+  list.replaceChildren()
+  try {
+    $('txid').value = example.txid
+    await makeReceipts(async () => example.ufvk)
+    if ($('receiptOut')?.value !== example.receipt) throw new Error($('receipts').textContent || 'no receipt was derived')
+    step('Contributor: the throwaway viewing key that paid was turned into a receipt for one output, just now, in this browser.')
+
+    $('receipt').value = example.receipt
+    await openReceipt()
+    if (!current?.result.ok) throw new Error('a treasurer check failed; see the list under step 2')
+    const { opened, result, paid, raw, receipt } = current
+    step(`Treasurer: that receipt opens ${zec(opened.zatoshi)} TAZ to ${result.merchant.label}; the memo names this pool and the payee.`)
+
+    if (!deployment) step('BNB Chain: no pool is deployed for this page, so there is nothing to compare.')
+    else if (paid && $('recordMatch')?.textContent.startsWith('yes')) {
+      step(`BNB Chain: ${deployment.local ? 'local fork' : 'BSC testnet'} already reimbursed this output once, and the BNB Attestation Service record matches the receipt.`)
+    } else if (!$('pay').disabled) step('BNB Chain: not reimbursed yet; the Reimburse button under step 2 is live.')
+    else throw new Error('the BNB Chain record could not be checked; see step 2')
+
+    const ock = receipt.ock.slice(0, -1) + (receipt.ock.endsWith('0') ? '1' : '0')
+    let rejected = false
+    try { core({ op: 'open', tx: raw, pool: receipt.pool, index: receipt.index, ock }) } catch { rejected = true }
+    if (!rejected) throw new Error('a changed key still opened the output')
+    step('Privacy check: with one character of the key changed, nothing opens.')
+  } catch (e) {
+    list.append(el('li', { className: 'bad', textContent: `Stopped: ${errorText(e)}` }))
+  } finally {
+    button.disabled = false
+    list.dataset.done = '1'
+  }
+}
+
+/** Links a visitor can follow without trusting this page. */
+function showEvidence(example) {
+  const link = (href, textContent) => el('a', { href, textContent, target: '_blank', rel: 'noopener' })
+  const items = [link(`https://testnet.zecblock.com/tx/${example.txid}`, 'Zcash testnet payment')]
+  if (deployment && !deployment.local) {
+    if (deployment.reimbursement) items.push(link(`https://testnet.bscscan.com/tx/${deployment.reimbursement.tx}`, 'reimbursement on BSC testnet'))
+    items.push(link(`https://testnet.bscscan.com/address/${deployment.pool}`, 'pool contract'))
+  }
+  $('evidence').replaceChildren('Check it elsewhere: ', ...items.flatMap((a, i) => (i ? [' · ', a] : [a])))
 }
 
 async function reimburse() {
@@ -316,6 +366,10 @@ async function main() {
     $('receipt').value = example.receipt
     $('checks').scrollIntoView({ behavior: 'smooth', block: 'center' })
     openReceipt()
+  }
+  if (example) {
+    $('tour').onclick = () => tour(example)
+    showEvidence(example)
   }
   $('exampleKey').onclick = () => {
     $('txid').value = example.txid
