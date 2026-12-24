@@ -1,6 +1,6 @@
 # Tearoff
 
-**Pay private. Get paid back. Show one payment, not your wallet.**
+**Pay privately. Get paid back. Show one payment, not your wallet.**
 
 You bought hosting, a domain or a day of design work for a DAO and paid in shielded ZEC.
 To be reimbursed you currently send a screenshot (easy to fake) or your viewing key (exposes
