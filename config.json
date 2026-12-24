@@ -1,0 +1,13 @@
+{
+  "lightwalletd": "https://zcash-testnet.chainsafe.dev",
+  "rpc": "https://bsc-testnet-rpc.publicnode.com",
+  "minConfirmations": 1,
+  "merchants": [
+    {
+      "label": "Test hosting co. (demo merchant)",
+      "address": "utest1luq6cen2tg0esr8jqu8ndyg4qrezzhaf5965dayrc7sgnxeqt9carvq9ycm23w4fx7fu6qec7wskgg4xndkk27ne894a09nksj7hpzspjegwpzs46hm7z8yupz276as6e8dzwcn7s4d",
+      "receiver": "52ba6f5c76e2e7c43dab2d59cdb7fb1f43388e853e69dd7063fdad8a417dba6333d473240e45ad2286ae33"
+    }
+  ],
+  "demoTreasurer": "0x4bc2B46c5782D76E186b262DD966B080Ab23F010"
+}
