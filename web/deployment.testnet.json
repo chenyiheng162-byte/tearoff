@@ -1,0 +1,21 @@
+{
+  "chainId": 97,
+  "pool": "0xe7890Ed408b73A34518b813704dAccB866eC122f",
+  "token": "0x6DaF4e3582bE0a3E2632a5F23cd5f0aEbb87f8E6",
+  "bas": "0x6c2270298b1e6046898a322acB3Cbad6F99f7CBD",
+  "schema": "0x39fb245aa22668c95053a3c174592797a01d22c8ce03ad524e45c608baec61c6",
+  "tokensPerZec": "40000000",
+  "maxPerClaim": "100000000",
+  "treasurer": "0x4bc2B46c5782D76E186b262DD966B080Ab23F010",
+  "txs": {
+    "deployToken": "0x1ac9fcce2d205a2b1a707ccb0d8b70410b03ef066f0ac2baf3c823711a059f13",
+    "deployPool": "0x42a56d2f135bdaa19547802e2e75c0c0053e97c50a8e1bf44fc312ef74cdfdc6",
+    "registerSchema": "0x2733bae9511363e4ee095979af1e80cd5c7a78d0597921fa71b683ed2dc6c225",
+    "fundPool": "0xcf25c6af44bec763a2c2f6ae3ea9565565836247d15c6b2677c5210ffa222900"
+  },
+  "reimbursement": {
+    "claimKey": "0xbbdfb918b37cacb9042fb1a82cf06076389cd999c48db38375c7f26a5e04755f",
+    "tx": "0x1dd303c3511e9463ace3a5837f265948b94abfd2ecef2111d044b1f4b8161128",
+    "attestation": "0xb4b3c1a8f45c862526aa205b66c0c32d49527431d7f8877546034bd935f359ff"
+  }
+}

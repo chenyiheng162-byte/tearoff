@@ -68,7 +68,7 @@ The page talks to Noir Wallet through the official `@noir-wallet/sdk`. It does n
 | The page: two browsers, empty input, static hosting without a deployment | tested in headless Chrome (`test/ui.test.mjs`) |
 | Noir Wallet buttons (`@noir-wallet/sdk`: pay, viewing key export, BNB address) | pay: **not tested**; export and address: **mock provider only** |
 | Noir Wallet extension, including whether its exported key opens a Noir-sent payment | **not tested** |
-| Deployment to public BSC testnet | **not done** (no tBNB); `npm run deploy` does it once the printed address is funded |
+| Deployment to public BSC testnet | **done** on 24 December 2026: pool [`0xe7890Ed408b73A34518b813704dAccB866eC122f`](https://testnet.bscscan.com/address/0xe7890Ed408b73A34518b813704dAccB866eC122f), reimbursement of the example payment [`0x1dd303c3…`](https://testnet.bscscan.com/tx/0x1dd303c3511e9463ace3a5837f265948b94abfd2ecef2111d044b1f4b8161128). The same payment cannot be claimed again |
 
 ```bash
 npm test            # core and pool

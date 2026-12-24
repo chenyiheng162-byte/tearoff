@@ -17,14 +17,14 @@ opens that one payment (amount, merchant, memo) in the browser; the memo already
 **Value to BNB Chain.** ZEC spending can be reimbursed from a BNB Chain treasury, once per output, with a
 BNB Attestation Service record that anyone holding the receipt can check.
 
-**Status.** Testnet only. The Zcash payment is real; the BNB side has run on a local fork of BSC testnet.
+**Status.** Testnet only. The Zcash payment is real; the pool is deployed on public BSC testnet and has reimbursed that payment once: https://testnet.bscscan.com/tx/0x1dd303c3511e9463ace3a5837f265948b94abfd2ecef2111d044b1f4b8161128
 The Noir Wallet buttons were tested against a mock, not the extension. Built with AI assistance.
 
 ## Against the judging criteria
 
 | Criterion | What we show | Honest gap |
 |---|---|---|
-| Functionality | Real testnet payment -> one-output receipt -> independent opening -> reimbursement -> second claim refused; tests for each | BNB side runs on a local fork until the pool is deployed |
+| Functionality | Real testnet payment -> one-output receipt -> independent opening -> reimbursement -> second claim refused; tests for each | The demo video shows the BNB side on a local fork; the same contract is now on public BSC testnet |
 | Real use of ZEC | ZEC is the money that was spent; the product is selective disclosure of that spend (Ironwood output, memo, OCK) | The pool pays a stablecoin, not ZEC |
 | Value to BNB Chain | ZEC-funded expenses reimbursed from BNB Chain treasuries; a BAS record that the page reads back and checks against the receipt, plus a ledger | The contract cannot verify Zcash |
 | Experience | One static page; one button shows a real payment without a wallet; a button asks Noir Wallet for the key, so nothing has to be copied | Noir Wallet tested against a mock only, never the extension |
@@ -42,7 +42,7 @@ introducing the product, Video pitch URL.
 | Video | `video/tearoff-demo.mp4` (1:44), silent with English captions, recorded from the real page; the Noir Wallet in it is a labelled mock |
 | X introduction post | draft below, not posted |
 | Verifiable ZEC flow | Zcash testnet txid `cca9ef317a01dc53e901d06d51c74cacb1757a42ccc1578412e5e93c0edddc39` (block 4778785) |
-| BNB Chain transaction hashes | **none on a public chain** until deployed |
+| BNB Chain transaction hashes | Reimbursement `0x1dd303c3511e9463ace3a5837f265948b94abfd2ecef2111d044b1f4b8161128`; pool deployment `0x42a56d2f135bdaa19547802e2e75c0c0053e97c50a8e1bf44fc312ef74cdfdc6`; schema registration `0x2733bae9511363e4ee095979af1e80cd5c7a78d0597921fa71b683ed2dc6c225`; pool funding `0xcf25c6af44bec763a2c2f6ae3ea9565565836247d15c6b2677c5210ffa222900` |
 
 ## X post (draft)
 
