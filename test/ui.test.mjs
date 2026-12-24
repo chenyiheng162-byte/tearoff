@@ -71,9 +71,11 @@ test('one button runs the whole flow', async () => {
   const page = await open(demo.url)
   await page.click('#tour')
   await page.waitForSelector('#steps[data-done]', { timeout: 120000 })
-  assert.equal((await page.$$('#steps li')).length, 4)
+  assert.equal((await page.$$('#steps li')).length, 5)
   assert.equal((await page.$$('#steps li.bad')).length, 0)
   assert.match(await text(page, '#steps'), /local fork already reimbursed/)
+  await page.click('#again')
+  await waitText(page, '#againResult', /AlreadyClaimed.*unused claim key would go through/)
 })
 
 test('the page as hosted (public BSC testnet): the flow ends on the real record and links to it', { skip: !existsSync(new URL('../web/deployment.testnet.json', import.meta.url)) }, async () => {
@@ -85,6 +87,7 @@ test('the page as hosted (public BSC testnet): the flow ends on the real record 
     await page.waitForSelector('#steps[data-done]', { timeout: 120000 })
     assert.equal((await page.$$('#steps li.bad')).length, 0)
     assert.match(await text(page, '#steps'), /BSC testnet already reimbursed/)
+    assert.match(await text(page, '#steps'), /refused by the pool contract \(AlreadyClaimed\)/)
     const { reimbursement } = read('../web/deployment.testnet.json')
     assert.ok(await page.$(`#evidence a[href$="${reimbursement.tx}"]`))
   } finally {

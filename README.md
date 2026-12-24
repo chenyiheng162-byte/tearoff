@@ -29,7 +29,7 @@ viewing key.
 - **To keep it going:** there is no server and no custody by us; each treasury deploys and funds its own
   pool. Before real use it needs a multisig treasurer, a price source instead of the fixed rate, a real
   stablecoin, a managed merchant list, Zcash mainnet with a lightwalletd the treasury trusts, an audit,
-  and a test with the Noir Wallet extension. None of these is done.
+  and a full test with the Noir Wallet extension. None of these is done.
 
 ## Run it in one minute
 
@@ -37,13 +37,16 @@ Needs Node 22+. The browser module (`web/tearoff.wasm`) and bundle are committed
 
 ```bash
 npm ci
-npm run demo        # forks BSC testnet locally, deploys the pool, serves http://127.0.0.1:4173
+npm run demo        # forks BSC testnet locally, deploys the pool, serves http://localhost:4173
 ```
 
 Open the page and press **Check a real Zcash testnet payment**, then **Reimburse** (or **Run the whole
 flow** to see every step at once). Open the same
 page in another browser and check the payment again: it shows **Already reimbursed**, with the BAS
 record checked against the receipt. **Change one character of the key**: nothing opens.
+**Try to claim it again (dry run)** asks the pool contract, without a transaction, and it refuses.
+
+Use `localhost`, not `127.0.0.1`: Noir Wallet is only injected on https pages and `localhost`.
 
 To try the contributor's side, press **Fill in the throwaway example key**, then **Tear off the
 receipt**. That is the viewing key of the disposable testnet wallet that made the payment (a viewing
@@ -90,14 +93,22 @@ the SDK offers `exportViewingKey()`, and the adapter's Noir source had no such m
 | Real shielded (Ironwood) payment on Zcash testnet with the Tearoff memo | done, see `fixtures/payment.json` |
 | Opening that output from its OCK, and re-deriving the OCK from the payer's viewing key | tested (`test/core.test.mjs`) |
 | Pool rules, one claim per output, BAS record, resumable deploy | tested on a **local fork** of BSC testnet with the real BAS contract (`test/pool.test.mjs`) |
-| The page: one-button flow on the fork and on the public deployment, two browsers, empty input | tested in headless Chrome (`test/ui.test.mjs`) |
+| The page: one-button flow on the fork and on the public deployment, second claim refused by the public pool (simulated with `eth_call`, nothing sent), two browsers, empty input | tested in headless Chrome (`test/ui.test.mjs`) |
 | Noir Wallet buttons (`@noir-wallet/sdk`: pay, viewing key export, BNB address) | pay: **not tested**; export and address: **mock provider only** |
-| Noir Wallet extension, including whether its exported key opens a Noir-sent payment | **not tested** |
+| Real Noir Wallet extension (2.3.0 testnet build from source, commit `1904b9c`): the page finds its Zcash and BNB Chain providers | tested in headless Chrome (`test/noir-extension.mjs`) |
+| Real extension: address and viewing key approvals, payment, and whether its exported key opens a Noir-sent payment | **not tested**; the script has the approval steps, not yet run |
 | Deployment to public BSC testnet | **done** on 24 December 2026: pool [`0xe7890Ed408b73A34518b813704dAccB866eC122f`](https://testnet.bscscan.com/address/0xe7890Ed408b73A34518b813704dAccB866eC122f), reimbursement of the example payment [`0x1dd303c3…`](https://testnet.bscscan.com/tx/0x1dd303c3511e9463ace3a5837f265948b94abfd2ecef2111d044b1f4b8161128). The same payment cannot be claimed again |
 
 ```bash
 npm test            # core and pool
 npm run test:ui     # page; needs Google Chrome
+```
+
+With the real extension (build it from [its source](https://github.com/NoirWallet/noir-wallet)):
+
+```bash
+pnpm install && pnpm build:extension:testnet     # in the noir-wallet checkout
+NOIR_EXTENSION=<checkout>/packages/extension/e2e-dist/testnet-build-check npm run test:noir
 ```
 
 ## Limits

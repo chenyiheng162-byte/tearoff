@@ -98,7 +98,7 @@ try {
   await page.goto(hosted.url)
   await page.waitForSelector('body[data-ready]')
   await captionBar()
-  await caption('Now without the fork: the page as hosted, on PUBLIC BSC testnet. One button, no wallet.', 3500)
+  await caption('Now without the fork: the page as hosted, on PUBLIC BSC testnet. One button, no wallet. It also asks the pool for a second claim: refused.', 3500)
   await page.click('#tour')
   await page.waitForSelector('#steps[data-done]', { timeout: 120000 })
   await show('#evidence', 'end')
@@ -106,7 +106,7 @@ try {
   await caption('For DAO and grant treasuries: repay ZEC-funded expenses from BNB Chain, once per payment.', 5500)
   await show('header')
   await caption('Limits: the contract cannot verify Zcash (the treasurer does). Payee and token amount are public.', 6000)
-  await caption('Testnet only. The Noir Wallet extension was not tested. Built with AI assistance.', 5500)
+  await caption('Testnet only. Noir Wallet approvals were tested against a mock only. Built with AI assistance.', 5500)
   await cdp.send('Page.stopScreencast')
 
   const end = Date.now() / 1000

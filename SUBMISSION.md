@@ -4,8 +4,8 @@ Built with AI assistance. Testnets only.
 
 | Criterion | Where to check it | Limit |
 |---|---|---|
-| Functionality | **Run the whole flow** on the [live page](https://chenyiheng162-byte.github.io/tearoff/): receipt, opening, BNB record, tampered key. `npm run demo` to press Reimburse yourself on a local fork | On the public pool only its treasurer can pay |
+| Functionality | **Run the whole flow** on the [live page](https://chenyiheng162-byte.github.io/tearoff/): receipt, opening, BNB record, a second claim refused by the public pool, tampered key. `npm run demo` to press Reimburse yourself on a local fork | On the public pool only its treasurer can pay; the second claim is simulated with `eth_call` |
 | ZEC adoption | A real shielded (Ironwood) testnet payment, [txid](https://testnet.zecblock.com/tx/cca9ef317a01dc53e901d06d51c74cacb1757a42ccc1578412e5e93c0edddc39), block 4778785; that one output is disclosed by its outgoing cipher key | The pool pays a stablecoin, not ZEC |
 | BNB Chain value | [Reimbursement transaction](https://testnet.bscscan.com/tx/0x1dd303c3511e9463ace3a5837f265948b94abfd2ecef2111d044b1f4b8161128), pool `0xe7890Ed408b73A34518b813704dAccB866eC122f`, BAS record read back by the page | The contract cannot verify Zcash; the treasurer does |
-| User experience | One static page, one button, nothing to install. The viewing key is used in the browser and not sent | Noir Wallet buttons are tested against a mock, not the extension |
+| User experience | One static page, one button, nothing to install. The viewing key is used in the browser and not sent | The page finds the real Noir Wallet extension (2.3.0); its approval windows are tested against a mock only |
 | Adoption potential | [Who it is for](README.md#who-it-is-for-and-what-bnb-chain-gets) | The production work listed there is not done |

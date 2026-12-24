@@ -59,7 +59,11 @@ function memoPreview() {
 
 function noirWallet() {
   const wallet = getNoirWallet()
-  if (!wallet) throw new Error('Noir Wallet is not installed in this browser. Paste the transaction id and viewing key below instead.')
+  if (!wallet) {
+    throw new Error(location.hostname === '127.0.0.1'
+      ? 'Noir Wallet does not run on 127.0.0.1. Open this page at http://localhost instead.'
+      : 'Noir Wallet is not installed in this browser. Paste the transaction id and viewing key below instead.')
+  }
   return wallet
 }
 
@@ -74,6 +78,7 @@ async function payWithNoir() {
     const wallet = noirWallet()
     const memo = $('memo').textContent
     if (!memo.startsWith('tearoff1:')) throw new Error('Enter your BNB Chain address first.')
+    out.textContent = 'Waiting for Noir Wallet: unlock it and answer its window.'
     await noirTestnet(wallet)
     const txid = await wallet.zcash.sendTransaction({
       to: config.merchants[0].address, amount: $('amount').value, memo, fundingSource: 'shielded',
@@ -89,9 +94,11 @@ async function payeeFromNoir() {
   try {
     const evm = noirWallet().ethereum
     if (!evm) throw new Error('This Noir Wallet has no BNB Chain account enabled. Type the address instead.')
+    $('noirStatus').textContent = 'Waiting for Noir Wallet: unlock it and answer its window.'
     const [account] = await evm.request({ method: 'eth_requestAccounts' })
     $('payee').value = account
     memoPreview()
+    $('noirStatus').textContent = 'BNB address taken from Noir Wallet.'
   } catch (e) {
     $('noirStatus').textContent = errorText(e)
   }
@@ -187,7 +194,33 @@ async function showRecord(uid, receipt, opened) {
       el('dt', { textContent: 'Record matches this receipt' }),
       el('dd', { id: 'recordMatch', textContent: matches ? `yes: ${formatUnits(r.amount, 6)} tUSD to ${r.payee}` : 'NO: do not trust this record' }),
       ...(done ? [el('dt', { textContent: 'Reimbursement transaction' }), el('dd', {}, explorer('tx', done))] : []),
-    ))
+    ),
+    el('button', { id: 'again', className: 'ghost small', textContent: 'Try to claim it again (dry run)', onclick: async () => {
+      const out = $('againResult')
+      out.textContent = 'Asking the pool…'
+      try { out.textContent = `Second claim: ${await trySecondClaim(current)}` } catch (e) { out.textContent = errorText(e) }
+    } }),
+    el('p', { id: 'againResult', className: 'fine', textContent: 'Simulated with eth_call from the treasurer address. Nothing is signed or sent.' }))
+}
+
+/**
+ * Asks the pool, with eth_call from the treasurer's address, what a second claim would do. Nothing is
+ * signed or sent, so any visitor can run it. The same call with an unused key is the control: it shows
+ * the refusal comes from the used claim key and not from something else.
+ */
+async function trySecondClaim({ receipt, opened, result, amount }) {
+  const pub = publicClient()
+  const committed = await commitment(receipt, opened)
+  const call = (key) => pub.simulateContract({
+    address: deployment.pool, abi: poolAbi, functionName: 'reimburse',
+    args: [key, result.memo.payee, amount, committed], account: deployment.treasurer,
+  })
+  let refusal
+  try { await call(await claimKey(receipt)) } catch (e) { refusal = e.walk?.((x) => x.data?.errorName)?.data?.errorName ?? errorText(e) }
+  if (refusal !== 'AlreadyClaimed') throw new Error(refusal ? `the second claim could not be checked: ${refusal}` : 'the pool would pay this output twice')
+  const unused = `0x${Array.from(crypto.getRandomValues(new Uint8Array(32)), (x) => x.toString(16).padStart(2, '0')).join('')}`
+  await call(unused)
+  return 'refused by the pool contract (AlreadyClaimed). The same call with an unused claim key would go through.'
 }
 
 async function treasurerSigner() {
@@ -278,6 +311,7 @@ async function tour(example) {
     if (!deployment) step('BNB Chain: no pool is deployed for this page, so there is nothing to compare.')
     else if (paid && $('recordMatch')?.textContent.startsWith('yes')) {
       step(`BNB Chain: ${deployment.local ? 'local fork' : 'BSC testnet'} already reimbursed this output once, and the BNB Attestation Service record matches the receipt.`)
+      step(`Second claim, simulated from the treasurer address (nothing sent): ${await trySecondClaim(current)}`)
     } else if (!$('pay').disabled) step('BNB Chain: not reimbursed yet; the Reimburse button under step 2 is live.')
     else throw new Error('the BNB Chain record could not be checked; see step 2')
 

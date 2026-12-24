@@ -1,4 +1,5 @@
 // Tiny static server for the web/ folder, bound to loopback only.
+// The address is localhost, not 127.0.0.1: the Noir Wallet extension is injected on https pages and localhost.
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { join, normalize, extname } from 'node:path'
@@ -21,6 +22,6 @@ export function serve(port) {
   })
   return new Promise((resolve, reject) => {
     server.once('error', reject)
-    server.listen(port, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${port}/`, stop: () => server.close() }))
+    server.listen(port, '127.0.0.1', () => resolve({ url: `http://localhost:${port}/`, stop: () => server.close() }))
   })
 }
