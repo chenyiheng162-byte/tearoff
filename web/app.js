@@ -45,7 +45,11 @@ function chain() {
     rpcUrls: { default: { http: [deployment.rpc || config.rpc] } },
   })
 }
-const publicClient = () => createPublicClient({ chain: chain(), transport: http() })
+/** The practice chain is an object in this tab; the local fork and the public testnet are reached over HTTP. */
+let practice
+const wire = () => (practice ? custom(practice, { retryCount: 0 }) : http())
+const publicClient = () => createPublicClient({ chain: chain(), transport: wire(), ...(practice && { pollingInterval: 50 }) })
+const place = () => (deployment.practice ? 'practice copy in this tab' : deployment.local ? 'local fork' : 'BSC testnet')
 
 async function transaction(txid) {
   const [tx, tip] = await Promise.all([getTransaction(config.lightwalletd, txid), latestHeight(config.lightwalletd)])
@@ -369,7 +373,7 @@ async function showClaim() {
     box.textContent = `Claim open: ${formatUnits(claim.amount, 6)} tUSD to ${claim.payee}. ` +
       (due ? 'The time to object is over; anyone can trigger the payout.' : `The treasurer can object until ${utc(claim.payableAt)}; after that anyone can trigger the payout.`)
     $('backstopPay').hidden = !due && !deployment.local
-    $('backstopPay').textContent = due ? 'Trigger the payout' : 'Skip the waiting time and trigger the payout (local fork only)'
+    $('backstopPay').textContent = due ? 'Trigger the payout' : `Skip the waiting time and trigger the payout (${place()} only)`
     $('backstopObject').hidden = due
   } else if (claim.state === 'objected') box.textContent = 'The treasurer objected to this claim. The reason is public on BNB Chain.'
   else box.textContent = `Settled through the backstop: ${formatUnits(claim.amount, 6)} tUSD, payee ${claim.payee}.`
@@ -379,10 +383,10 @@ async function showClaim() {
 async function anySigner() {
   if (deployment.local) {
     const account = '0x000000000000000000000000000000000000bEEF'
-    const local = createTestClient({ chain: chain(), mode: 'anvil', transport: http() })
+    const local = createTestClient({ chain: chain(), mode: 'anvil', transport: wire() })
     await local.setBalance({ address: account, value: 10n ** 18n })
     await local.impersonateAccount({ address: account })
-    return createWalletClient({ chain: chain(), transport: http(), account })
+    return createWalletClient({ chain: chain(), transport: wire(), account })
   }
   const provider = getNoirWallet()?.ethereum ?? window.ethereum
   if (!provider) throw new Error('Connect any BNB Chain wallet with a little tBNB to send this.')
@@ -406,7 +410,7 @@ async function backstopSend(button, functionName, argsOf, signer = anySigner) {
     const done = { open: 'Claim opened. The contract checked the Zcash payment itself; the treasurer was not involved.',
       pay: 'Settled without the treasurer.', object: 'Objection recorded.' }[functionName]
     backstopSay(el('p', { className: 'good', textContent: done }),
-      el('dl', {}, el('dt', { textContent: deployment.local ? 'Transaction (local fork)' : 'Transaction' }), el('dd', {}, explorer('tx', hash))))
+      el('dl', {}, el('dt', { textContent: deployment.local ? `Transaction (${place()})` : 'Transaction' }), el('dd', {}, explorer('tx', hash))))
     await openReceipt()
   } catch (e) {
     backstopSay(el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
@@ -422,7 +426,7 @@ const openClaim = () => backstopSend($('openClaim'), 'open', async () => {
 const payClaim = () => backstopSend($('backstopPay'), 'pay', async () => {
   const { claim, receipt } = await needReceipt()
   if (deployment.local) {
-    const local = createTestClient({ chain: chain(), mode: 'anvil', transport: http() })
+    const local = createTestClient({ chain: chain(), mode: 'anvil', transport: wire() })
     const now = Number((await publicClient().getBlock()).timestamp)
     if (now < claim.payableAt) {
       await local.increaseTime({ seconds: claim.payableAt - now })
@@ -439,9 +443,9 @@ const objectClaim = () => backstopSend($('objectSend'), 'object', async () => {
 
 async function treasurerSigner() {
   if (deployment.local) {
-    const test = createTestClient({ chain: chain(), mode: 'anvil', transport: http() })
+    const test = createTestClient({ chain: chain(), mode: 'anvil', transport: wire() })
     await test.impersonateAccount({ address: deployment.treasurer })
-    return createWalletClient({ chain: chain(), transport: http(), account: deployment.treasurer })
+    return createWalletClient({ chain: chain(), transport: wire(), account: deployment.treasurer })
   }
   const provider = getNoirWallet()?.ethereum ?? window.ethereum
   if (!provider) throw new Error('Connect the treasurer wallet (BSC testnet) to reimburse.')
@@ -629,7 +633,7 @@ async function tour(example) {
 
     if (!deployment) step('BNB Chain: no pool is deployed for this page, so there is nothing to compare.')
     else if (paid && $('recordMatch')?.textContent.startsWith('yes')) {
-      step(`BNB Chain: ${deployment.local ? 'local fork' : 'BSC testnet'} already reimbursed this output once, and the BNB Attestation Service record matches the receipt.`)
+      step(`BNB Chain: ${place()} already reimbursed this output once, and the BNB Attestation Service record matches the receipt.`)
       step(`Second claim, simulated from the treasurer address (nothing sent): ${await trySecondClaim(current)}`)
     } else if (!$('pay').disabled) step('BNB Chain: not reimbursed yet; the Reimburse button under step 2 is live.')
     else throw new Error('the BNB Chain record could not be checked; see step 2')
@@ -692,7 +696,7 @@ async function reimburse() {
     out.replaceChildren(
       el('p', { className: 'good', textContent: 'Reimbursed once.' }),
       el('dl', {},
-        el('dt', { textContent: deployment.local ? 'Transaction (local fork)' : 'Transaction' }), el('dd', {}, explorer('tx', hash)),
+        el('dt', { textContent: deployment.local ? `Transaction (${place()})` : 'Transaction' }), el('dd', {}, explorer('tx', hash)),
         el('dt', { textContent: 'BNB Attestation Service record' }), el('dd', { textContent: attestation }),
         el('dt', { textContent: 'Payee balance' }), el('dd', { textContent: `${formatUnits(balance, 6)} tUSD (valueless demo token)` }),
       ))
@@ -703,14 +707,66 @@ async function reimburse() {
   }
 }
 
+/** The parts of the page that depend on which BNB side it talks to. Runs again when the practice copy starts. */
+function showDeployment() {
+  $('mode').textContent = !deployment ? 'BNB pool not deployed here: receipts can be opened and checked, not paid.'
+    : deployment.practice ? 'BNB side: PRACTICE COPY of BSC testnet inside this tab (nothing is sent to the public chain; reloading forgets it). Zcash side: public testnet. Try Reimburse in step 2, or a claim without the treasurer in step 3.'
+    : deployment.local ? 'BNB side: LOCAL FORK of BSC testnet (not the public chain). Zcash side: public testnet.'
+    : 'BNB side: BSC testnet. Zcash side: public testnet.'
+  $('poolAddr').textContent = deployment?.pool ?? 'not deployed'
+  $('practiceBox').hidden = !deployment || Boolean(deployment.local)
+  if (deployment) {
+    $('backstop').hidden = false
+    $('contractCheck').onclick = runContractCheck
+    $('backstopLent').hidden = !!deployment.backstop
+    if (deployment.practice) $('checkWhere').textContent = 'The contract runs in this tab, so no server sees the receipt.'
+  }
+  if (deployment?.backstop) {
+    $('trust').textContent = 'The treasurer opens the disclosed output in this browser before paying. If they never answer, a BNB Chain contract checks the Zcash payment itself (step 3).'
+    $('backstopWait').textContent = span(deployment.backstop.objectionPeriod)
+    $('openClaim').onclick = openClaim
+    $('backstopPay').onclick = payClaim
+    $('objectSend').onclick = objectClaim
+  }
+}
+
+/** Swaps the public testnet for a private copy where the example payment is still unpaid and the visitor may press every button. */
+async function startPractice() {
+  const say = (text) => { $('practiceStatus').textContent = text }
+  $('practice').disabled = true
+  try {
+    say('Starting a private chain in this tab and creating the contracts on it…')
+    // Loaded on demand: most visitors never need the EVM. Kept out of bundle.js by scripts/build.mjs.
+    const [{ openPractice }, setup] = await Promise.all([import('./practice.bundle.js'), json('practice.json')])
+    const copy = await openPractice(setup, config.rpc)
+    practice = copy.chain
+    deployment = copy.deployment
+    current = undefined
+    clearBatch()
+    for (const id of ['steps', 'payResult', 'backstopResult', 'backstopState']) $(id).replaceChildren()
+    for (const id of ['backstopOpen', 'backstopPay', 'backstopObject']) $(id).hidden = true
+    showDeployment()
+    memoPreview()
+    const example = await json('example.json')
+    if (example) {
+      showEvidence(example)
+      $('receipt').value = example.receipt
+    }
+    await showLedger()
+    await openReceipt()
+    $('receipt').scrollIntoView({ behavior: 'smooth', block: 'start' })
+  } catch (e) {
+    say(`Could not start: ${errorText(e)}`)
+  } finally {
+    $('practice').disabled = false
+  }
+}
+
 async function main() {
   config = await json('config.json')
   deployment = (await json('deployment.local.json')) || (await json('deployment.testnet.json'))
   core = await loadCore('tearoff.wasm')
-  $('mode').textContent = !deployment ? 'BNB pool not deployed here: receipts can be opened and checked, not paid.'
-    : deployment.local ? 'BNB side: LOCAL FORK of BSC testnet (not the public chain). Zcash side: public testnet.'
-    : 'BNB side: BSC testnet. Zcash side: public testnet.'
-  $('poolAddr').textContent = deployment?.pool ?? 'not deployed'
+  showDeployment()
   $('merchant').textContent = config.merchants[0]?.address ?? ''
   $('payee').oninput = memoPreview
   $('noir').onclick = payWithNoir
@@ -721,18 +777,7 @@ async function main() {
   $('batchCheck').onclick = checkBatch
   $('batch').oninput = clearBatch
   $('pay').onclick = reimburse
-  if (deployment) {
-    $('backstop').hidden = false
-    $('contractCheck').onclick = runContractCheck
-    $('backstopLent').hidden = !!deployment.backstop
-  }
-  if (deployment?.backstop) {
-    $('trust').textContent = 'The treasurer opens the disclosed output in this browser before paying. If they never answer, a BNB Chain contract checks the Zcash payment itself (step 3).'
-    $('backstopWait').textContent = span(deployment.backstop.objectionPeriod)
-    $('openClaim').onclick = openClaim
-    $('backstopPay').onclick = payClaim
-    $('objectSend').onclick = objectClaim
-  }
+  $('practice').onclick = startPractice
   $('flip').onclick = () => {
     const v = $('receipt').value.trim()
     if (v) $('receipt').value = v.slice(0, -1) + (v.endsWith('0') ? '1' : '0')

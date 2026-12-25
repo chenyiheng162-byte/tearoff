@@ -11,7 +11,8 @@ If the treasurer never answers, a second contract on BNB Chain can check the shi
 
 Built for the BNB Chain Privacy Hackathon, Shielded Labs x NoirWallet track. Built with AI assistance.
 
-- **Live demo:** https://chenyiheng162-byte.github.io/tearoff/ (press **Replay the whole flow**, no wallet needed: it re-checks a finished testnet payment and pays nothing new)
+- **Live demo:** https://chenyiheng162-byte.github.io/tearoff/ (press **Replay the whole flow**, no wallet needed: it re-checks a finished testnet payment and pays nothing new;
+  or **Be the treasurer yourself**: reimburse that payment, or claim it without the treasurer, on a private copy of BSC testnet in the tab)
 - **Video** (85 s, silent, English captions, recorded from the hosted page on public testnets): https://github.com/chenyiheng162-byte/tearoff/releases/download/v0.1.0/tearoff-demo.mp4
 - **On chain:** [Zcash testnet payment](https://testnet.zecblock.com/tx/cca9ef317a01dc53e901d06d51c74cacb1757a42ccc1578412e5e93c0edddc39) ·
   [reimbursement on BSC testnet](https://testnet.bscscan.com/tx/0x1dd303c3511e9463ace3a5837f265948b94abfd2ecef2111d044b1f4b8161128) ·
@@ -37,6 +38,23 @@ leaves a BNB Attestation Service record.
   pool. Before real use it needs a multisig treasurer, a price source instead of the fixed rate, a real
   stablecoin, a managed merchant list, Zcash mainnet with a lightwalletd the treasury trusts, an audit,
   and a full test with the Noir Wallet extension. None of these is done.
+
+## Press every button without a wallet
+
+On the public testnet only the pool's treasurer can pay, and the example payment is already reimbursed. **Be the treasurer
+yourself (practice copy)** on the live page starts a small EVM in the browser tab ([ethereumjs](https://github.com/ethereumjs/ethereumjs-monorepo)),
+sends it the creation transactions of our contracts from the published treasurer address, and points the page at it. The pool
+therefore gets the address that the real Zcash payment names in its memo, and the example is still unpaid there. You can:
+
+- reimburse it, read back the BNB Attestation Service record and see a second claim refused (`AlreadyClaimed`);
+- or leave the treasurer silent: hand the contract the real Zcash block, open a claim, skip the 7 days, trigger the payout; or object as the treasurer.
+
+The Zcash data is the real public testnet's. The BNB Attestation Service code and state are read from a public BSC testnet node
+when needed. Everything written stays in the tab: no transaction reaches a public chain, no signature is checked (the page acts
+as whichever account the button needs), and reloading forgets it. It shows that the contracts behave as described, not that they are deployed.
+
+`web/practice.json` holds those creation transactions, made from `contracts/` by `npm run build:practice`; a test compiles the
+contracts again and compares.
 
 ## Run it in one minute
 
@@ -141,7 +159,7 @@ npm run deploy:backstop   # adds it to the public testnet pool; safe to run agai
 It is on public BSC testnet once `web/deployment.testnet.json` has a `backstop` entry. Until then step 3 of the hosted page
 hands a public BSC testnet node the contract's bytecode (`web/lent.json`, from `npm run build:lent`) for one read-only call: the
 node runs the whole check on the real payment, nothing is stored, and no claim can be opened. The page says so. Opening,
-objecting and the payout can then only be tried on a local fork, with `npm run demo`.
+objecting and the payout can then only be tried on the practice copy in the page or on a local fork, with `npm run demo`.
 
 ## Checking the payment on chain, without taking one server's word
 
@@ -173,6 +191,7 @@ each block takes 2, so a batch spanning many blocks can show "Not checked"; try 
 | The on-chain check and the backstop | tested on a plain local chain with the real testnet payment and block (`test/backstop.test.mjs`): amounts and payee read correctly, changed bytes in each part refused, a false amount fails the commitment, the time to object, objection, one payout, no double payment with the pool. The page's step 3 is tested on a local fork, and as hosted: a public BSC testnet node runs the check on the real payment (`test/ui.test.mjs`) |
 | Pool rules, one claim per output, BAS record, resumable deploy | tested on a **local fork** of BSC testnet with the real BAS contract (`test/pool.test.mjs`) |
 | The page: one-button flow on the fork and on the public deployment, second claim refused by the public pool (simulated with `eth_call`, nothing sent), two browsers, empty input | tested in headless Chrome (`test/ui.test.mjs`) |
+| The practice copy | the contracts in the JavaScript EVM, with the real BNB Attestation Service and the real Zcash payment: one payout, a second claim, a stranger and an early payout refused, claim without the treasurer, objection (`test/practice.test.mjs`); the hosted page in headless Chrome at 390 and 1280 px, no local chain (`test/practice-page.mjs`) |
 | Batch check of receipts and CSV export (at most 50 lines) | tested: splitting, duplicates, totals and CSV escaping (`test/core.test.mjs`); three receipts, one repeated and one broken, on a local fork in headless Chrome (`test/ui.test.mjs`) |
 | Noir Wallet buttons (`@noir-wallet/sdk`: pay, viewing key export, BNB address) | **mock provider only** (`test/ui.test.mjs`); no payment has been made with the real extension |
 | Real Noir Wallet extension (2.3.0 testnet build from source, commit `1904b9c`): the page finds its Zcash and BNB Chain providers | tested in headless Chrome (`test/noir-extension.mjs`) |
@@ -183,6 +202,7 @@ each block takes 2, so a batch spanning many blocks can show "Not checked"; try 
 npm test            # core, chain checks and pool
 npm run verify      # live check of a receipt against public nodes
 npm run test:ui     # page; needs Google Chrome
+npm run test:practice   # the page's practice copy; needs Google Chrome and network
 ```
 
 With the real extension (build it from [its source](https://github.com/NoirWallet/noir-wallet)):
@@ -220,7 +240,8 @@ payee, pool rules, one-time claims and an attestation that can be checked agains
 
 ```bash
 npm run build:core   # Rust + the wasm32-unknown-unknown target
-npm run build        # web/bundle.js
+npm run build        # web/bundle.js and web/practice.bundle.js
+npm run build:practice   # web/practice.json, after any change to contracts/ or the merchant list
 node scripts/sinsemilla-table.mjs   # contracts/sinsemilla-s.bin, whose hash the verifier checks
 ```
 
