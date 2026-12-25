@@ -7,7 +7,7 @@ h1 { margin:0; font:700 34px/1 ui-serif,Georgia,serif; letter-spacing:-.5px; }
 .mode { display:inline-block; margin:4px 0; padding:4px 10px; border:1px solid var(--accent); border-radius:999px; font-size:13px; }
 .fine, footer { font-size:12px; color:#6b665a; }
 footer { padding-bottom:24px; }
-main { max-width:1180px; margin:0 auto; padding:10px 20px; display:grid; grid-template-columns:repeat(auto-fit,minmax(360px,1fr)); gap:18px; }
+main { max-width:1180px; margin:0 auto; padding:10px 20px; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr)); gap:18px; }
 section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; min-width:0; }
 h2 { margin:0 0 8px; font-size:18px; } h2 span { display:inline-block; width:26px; height:26px; border-radius:50%; background:var(--ink); color:var(--paper); text-align:center; line-height:26px; font-size:14px; margin-right:6px; }
 h3 { margin:0 0 6px; font-size:13px; text-transform:uppercase; letter-spacing:.6px; }

@@ -17,6 +17,11 @@
     <button id="tour">Replay the whole flow (no wallet)</button>
     <button id="example" class="ghost">Check a real Zcash testnet payment</button>
     <span class="fine">Replays a finished testnet payment and its reimbursement: every check runs again in your browser, and nothing new is paid.</span>
+    <div id="practiceBox" hidden>
+      <button id="practice" class="ghost">Be the treasurer yourself (practice copy)</button>
+      <span id="practiceAbout" class="fine">Runs our contracts on a private copy of BSC testnet inside this tab. There you can reimburse the example payment, try to pay it twice, or claim without the treasurer. No wallet, nothing sent.</span>
+      <p id="practiceStatus" class="fine" aria-live="polite"></p>
+    </div>
     <ol id="steps" aria-live="polite"></ol>
     <p id="evidence" class="fine"></p>
   </div>
@@ -95,9 +100,9 @@
 <section id="backstop" class="wide" hidden>
   <h2><span>3</span> No answer from the treasurer?</h2>
   <p>Then a contract on BNB Chain checks the payment. It is given the Zcash block and the receipt, and works everything out itself: the block's proof of work, the transaction in it, and what that one shielded output paid, to whom and with which memo. The treasurer then has <b id="backstopWait">a fixed time</b> to object in public. If they stay silent, the payout goes through.</p>
-  <p id="backstopLent" class="fine"><b>Not deployed on the public testnet yet.</b> For the check below, a public BSC testnet node is handed the contract's bytecode for one read-only call and runs it on the real Zcash bytes. Nothing is stored on chain, and a claim cannot be opened here; <code>npm run demo</code> shows the whole path on a local fork.</p>
+  <p id="backstopLent" class="fine"><b>Not deployed on the public testnet yet.</b> For the check below, a public BSC testnet node is handed the contract's bytecode for one read-only call and runs it on the real Zcash bytes. Nothing is stored on chain, and a claim cannot be opened there; <b>Be the treasurer yourself</b>, at the top, runs the whole path on a practice copy in this tab.</p>
   <button id="contractCheck">Let the contract check this receipt (free, nothing sent)</button>
-  <p class="fine">Uses the receipt in step 2, or the example if that is empty. The BNB Chain server that runs the check sees the receipt.</p>
+  <p class="fine">Uses the receipt in step 2, or the example if that is empty. <span id="checkWhere">The BNB Chain server that runs the check sees the receipt.</span></p>
   <div id="backstopResult" aria-live="polite"></div>
   <p id="backstopState"></p>
   <div id="backstopOpen" hidden>
