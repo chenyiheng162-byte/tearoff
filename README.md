@@ -47,9 +47,11 @@ sends it the creation transactions of our contracts from the published treasurer
 therefore gets the address that the real Zcash payment names in its memo, and the example is still unpaid there. You can:
 
 - reimburse it, read back the BNB Attestation Service record and see a second claim refused (`AlreadyClaimed`);
-- or leave the treasurer silent: hand the contract the real Zcash block, open a claim, skip the 7 days, trigger the payout; or object as the treasurer.
+- or leave the treasurer silent: hand the contract the real Zcash block, open a claim, skip the 7 days, trigger the payout; or object as the treasurer;
+- or do both, and see a late reimbursement close the waiting claim without a second payout. **Start over with a fresh copy** makes the payment unpaid again.
 
-The Zcash data is the real public testnet's. The BNB Attestation Service code and state are read from a public BSC testnet node
+The Zcash data is the real public testnet's. The public full node allows about 5 calls a minute; when it refuses, the practice copy uses the page's own
+copy of the example block (`web/saved-block.json`), re-hashes it, compares it with lightwalletd and says so. The BNB Attestation Service code and state are read from a public BSC testnet node
 when needed. Everything written stays in the tab: no transaction reaches a public chain, no signature is checked (the page acts
 as whichever account the button needs), and reloading forgets it. It shows that the contracts behave as described, not that they are deployed.
 
@@ -191,7 +193,7 @@ each block takes 2, so a batch spanning many blocks can show "Not checked"; try 
 | The on-chain check and the backstop | tested on a plain local chain with the real testnet payment and block (`test/backstop.test.mjs`): amounts and payee read correctly, changed bytes in each part refused, a false amount fails the commitment, the time to object, objection, one payout, no double payment with the pool. The page's step 3 is tested on a local fork, and as hosted: a public BSC testnet node runs the check on the real payment (`test/ui.test.mjs`) |
 | Pool rules, one claim per output, BAS record, resumable deploy | tested on a **local fork** of BSC testnet with the real BAS contract (`test/pool.test.mjs`) |
 | The page: one-button flow on the fork and on the public deployment, second claim refused by the public pool (simulated with `eth_call`, nothing sent), two browsers, empty input | tested in headless Chrome (`test/ui.test.mjs`) |
-| The practice copy | the contracts in the JavaScript EVM, with the real BNB Attestation Service and the real Zcash payment: one payout, a second claim, a stranger and an early payout refused, claim without the treasurer, objection (`test/practice.test.mjs`); the hosted page in headless Chrome at 390 and 1280 px, no local chain (`test/practice-page.mjs`) |
+| The practice copy | the contracts in the JavaScript EVM, with the real BNB Attestation Service and the real Zcash payment: one payout, a second claim, a stranger and an early payout refused, claim without the treasurer, objection (`test/practice.test.mjs`); the hosted page in headless Chrome at 390 and 1280 px, no local chain: reimbursed, claimed, objected to, reimbursed while a claim waits, and with the public full node refusing (`test/practice-page.mjs`; the full node's answers are saved ones there) |
 | Batch check of receipts and CSV export (at most 50 lines) | tested: splitting, duplicates, totals and CSV escaping (`test/core.test.mjs`); three receipts, one repeated and one broken, on a local fork in headless Chrome (`test/ui.test.mjs`) |
 | Noir Wallet buttons (`@noir-wallet/sdk`: pay, viewing key export, BNB address) | **mock provider only** (`test/ui.test.mjs`); no payment has been made with the real extension |
 | Real Noir Wallet extension (2.3.0 testnet build from source, commit `1904b9c`): the page finds its Zcash and BNB Chain providers | tested in headless Chrome (`test/noir-extension.mjs`) |

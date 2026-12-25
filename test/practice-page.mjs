@@ -16,7 +16,7 @@ const browser = await puppeteer.launch({ executablePath: CHROME, headless: true,
 const text = (page, sel) => page.$eval(sel, (n) => n.innerText)
 const waitText = (page, sel, pattern) => page.waitForFunction((s, p) => new RegExp(p, 's').test(document.querySelector(s).innerText), { timeout: 120000 }, sel, pattern.source)
 
-async function open(width) {
+async function open(width, nodeDown = false) {
   const page = await (await browser.createBrowserContext()).newPage()
   await page.setViewport({ width, height: 812 })
   page.asked = new Set()
@@ -28,6 +28,7 @@ async function open(width) {
     if (!req.url().startsWith(saved.fullNode)) return void req.continue()
     const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type' }
     if (req.method() === 'OPTIONS') return void req.respond({ status: 204, headers })
+    if (nodeDown) return void req.respond({ status: 429, headers, body: '' })
     const { hash, confirmations, txids, header } = saved.node
     const result = JSON.parse(req.postData()).method === 'getblock' ? { hash, confirmations, tx: txids } : header
     req.respond({ status: 200, headers, contentType: 'application/json', body: JSON.stringify({ result }) })
@@ -55,6 +56,10 @@ try {
     await page.click('#pay')
     await waitText(page, '#payResult', /Reimbursed once.*practice copy in this tab.*0\.4 tUSD/)
     await waitText(page, '#ledgerHead', /^1 reimbursement/)
+    // Asking twice is one click away, and step 3 says why it is closed.
+    await page.click('#again')
+    await waitText(page, '#againResult', /AlreadyClaimed/)
+    await waitText(page, '#backstopState', /already reimbursed this payment.*Start over/)
     await page.click('#open')
     await page.waitForSelector('#again', { timeout: 120000 })
     assert.match(await text(page, '#recordMatch'), /^yes: 0\.4 tUSD/)
@@ -77,13 +82,47 @@ try {
     await silent.click('#backstopPay')
     await waitText(silent, '#backstopState', /Settled through the backstop: 0\.4 tUSD/)
     assert.match(await text(silent, '#pay'), /Already paid through the backstop/)
+    await waitText(silent, '#ledgerHead', /500 tUSD left in the pool.*own fund.*199\.6 tUSD/)
     await shot(silent, `silent-${width}`)
+    // Start over from step 3: the payment is unpaid again. This time the treasurer objects, and the claim is dead.
+    const reopened = async () => {
+      await silent.click('#practiceAgain')
+      await waitText(silent, '#ledgerHead', /^0 reimbursement.*200 tUSD/)
+      await silent.waitForSelector('#pay:not([disabled])', { timeout: 120000 })
+      await waitText(silent, '#backstopState', /No claim is open/)
+      await silent.click('#openClaim')
+      await waitText(silent, '#backstopState', /Claim open/)
+      await waitText(silent, '#pay', /Reimburse 0\.4/)
+    }
+    await reopened()
+    await silent.click('#backstopObject summary')
+    await silent.type('#backstopReason', 'Not an agreed expense')
+    await silent.click('#objectSend')
+    await waitText(silent, '#backstopState', /treasurer objected/)
+    // And a treasurer who pays while a claim is waiting: the claim closes without a second payout.
+    await reopened()
+    await silent.click('#pay')
+    await waitText(silent, '#backstopState', /reimbursed it since, so this claim will pay nothing/)
+    await silent.click('#backstopPay')
+    await waitText(silent, '#backstopResult', /Closed without paying/)
+    await waitText(silent, '#ledgerHead', /^1 reimbursement.*499\.6 tUSD.*200 tUSD/)
     for (const p of [page, silent]) {
       assert.deepEqual(p.problems, [])
       assert.ok([...p.asked].every((m) => ['eth_call', 'eth_getCode', 'eth_getStorageAt', 'eth_blockNumber'].includes(m)), `only reads go to the public node: ${[...p.asked]}`)
     }
-    console.log(`${width}px: reimbursed, second claim refused, claim without the treasurer settled; public node asked only for ${[...page.asked].join(', ')}`)
+    console.log(`${width}px: reimbursed, second claim refused, claim without the treasurer settled, objected to, and closed by a late reimbursement; public node asked only for ${[...page.asked].join(', ')}`)
   }
+  // The public full node allows about 5 calls a minute. When it refuses, the practice copy goes on with the page's own copy of the block.
+  const busy = await open(390, true)
+  await practice(busy)
+  assert.match(await text(busy, '#checks'), /page's own copy.*rate limited.*Depth, by lightwalletd alone/s)
+  await busy.click('#openClaim')
+  await waitText(busy, '#backstopState', /Claim open/)
+  await busy.click('#tour')
+  await busy.waitForSelector('#steps[data-done]', { timeout: 120000 })
+  assert.match(await text(busy, '#steps'), /page's own copy of block/)
+  assert.equal((await busy.$$('#steps li.bad')).length, 0, await text(busy, '#steps'))
+  console.log('busy full node: the saved block is used and named')
   // A dead public node: say so and leave the page as it was.
   const page = await open(390)
   await page.evaluate((rpc) => {

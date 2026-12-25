@@ -51,7 +51,7 @@ export function meetsTarget(hash, bits) {
 /** One JSON-RPC call to the full node. The public gateway allows only a few calls a minute. */
 export async function rpc(url, method, params) {
   const res = await fetch(url, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15_000),
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
   })
   if (res.status === 429) throw new Error('the public full node is rate limited (about 5 calls a minute); try again in a minute')
@@ -70,7 +70,7 @@ export async function nodeBlock(url, height) {
 
 /**
  * Compares both views. `compact` is from getCompactBlock, `node` from nodeBlock (or null with
- * `nodeError`). `opens(raw)` says whether the one-output key still opens the output in `raw`.
+ * `nodeError`). `node.saved` marks a copy kept with the page, with the reason the node was not used. `opens(raw)` says whether the one-output key still opens the output in `raw`.
  * Rows: {id, ok, label, detail, unavailable?}.
  */
 export async function crossCheck({ txid, raw, pool, index, height, compact, node, nodeError, opens, minConfirmations = 1 }) {
@@ -84,8 +84,10 @@ export async function crossCheck({ txid, raw, pool, index, height, compact, node
     const same = node.hash === compact.hash && node.txids.includes(txid)
     facts.blockHash = node.hash
     facts.confirmations = node.confirmations
-    row('node', same, 'Second source: a full node of another operator',
-      same ? `it has this txid in block ${height}, same block hash as lightwalletd` : `disagrees with lightwalletd: node block ${node.hash}, lightwalletd block ${compact.hash}`)
+    if (node.saved) facts.saved = true
+    row('node', same, node.saved ? "Block taken from this page's own copy" : 'Second source: a full node of another operator',
+      node.saved && same ? `the full node did not answer (${node.saved}); this copy of block ${height} has the hash lightwalletd reports and is checked again below`
+        : same ? `it has this txid in block ${height}, same block hash as lightwalletd` : `disagrees with lightwalletd: node block ${node.hash}, lightwalletd block ${compact.hash}`)
 
     const fields = headerFields(node.header)
     const hashed = (await headerHash(node.header)) === compact.hash
@@ -102,7 +104,7 @@ export async function crossCheck({ txid, raw, pool, index, height, compact, node
       !solved ? 'the Equihash solution is not valid for this header' : !target ? 'the hash misses the header target, or the target is easier than testnet allows'
         : 'valid Equihash (200, 9) solution, hash within the header target')
 
-    row('depth', node.confirmations >= minConfirmations, 'Depth on the full node',
+    row('depth', node.confirmations >= minConfirmations, node.saved ? 'Depth, by lightwalletd alone' : 'Depth on the full node',
       `${node.confirmations} confirmation(s), ${minConfirmations} required`)
   }
 

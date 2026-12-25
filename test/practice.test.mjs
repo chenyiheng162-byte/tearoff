@@ -78,3 +78,9 @@ test('the treasurer objects in time; nobody else can', async () => {
   await c.backstop('object', [key, 'Not an agreed expense'], c.d.treasurer)
   assert.equal(await c.claim(key), 'objected')
 })
+
+test('the block kept with the page is the one the public full node gave', () => {
+  const { height, ...saved } = json('../web/saved-block.json')
+  assert.equal(height, 4778785)
+  assert.deepEqual(saved, { hash: node.hash, txids: node.txids, header: node.header })
+})
