@@ -204,6 +204,7 @@ each block takes 2, so a batch spanning many blocks can show "Not checked"; try 
 npm test            # core, chain checks and pool
 npm run verify      # live check of a receipt against public nodes
 npm run test:stale  # page: the Reimburse button never outlives its receipt; needs Google Chrome, no network
+npm run test:interaction   # page: locked controls and changed receipts between clicks; needs Google Chrome, no network
 npm run test:ui     # page; needs Google Chrome
 npm run test:practice   # the page's practice copy; needs Google Chrome and network
 ```

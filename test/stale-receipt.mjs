@@ -5,6 +5,7 @@ import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import puppeteer from 'puppeteer-core'
+import { encodeAbiParameters, parseAbiParameters, toFunctionSelector } from 'viem'
 import { serve } from '../scripts/serve.mjs'
 import { CHROME } from '../scripts/testnet/session.mjs'
 
@@ -59,6 +60,11 @@ async function open({ backstop } = {}) {
     if ([config.rpc, ...config.rpcFallbacks].some((u) => url.startsWith(u))) {
       const { id, method } = JSON.parse(req.postData())
       if (page.noReceipt && method === 'eth_getTransactionReceipt') return void json({ jsonrpc: '2.0', id, error: { code: -32000, message: 'the node is down' } })
+      // What the backstop says about a claim: nothing, unless the test says it has paid this one.
+      const { params } = JSON.parse(req.postData())
+      if (page.paidByBackstop && method === 'eth_call' && params[0].data.startsWith(toFunctionSelector('claims(bytes32)'))) {
+        return void json({ jsonrpc: '2.0', id, result: encodeAbiParameters(parseAbiParameters('address, uint64, uint8, uint256'), [`0x${'1'.repeat(40)}`, 1n, 3, 400000n]) })
+      }
       const answer = () => json({ jsonrpc: '2.0', id, result: method === 'eth_chainId' ? '0x61' : `0x${'0'.repeat(backstop ? 256 : 64)}` })
       return void (page.holdRpc && method === 'eth_call' ? page.held.push(answer) : answer())
     }
@@ -245,4 +251,24 @@ test('the link from "Copy link", pasted into the box, opens its receipt; other j
   await page.waitForFunction(() => /Receipt rejected/.test(document.getElementById('checks').textContent), { timeout: 30000 })
   assert.equal((await state(page)).pay, 'off')
   assert.deepEqual(page.errors, [])
+})
+
+test('a batch does not list a payment the backstop already settled as still to reimburse', async () => {
+  const page = await open({ backstop: { address: `0x${'2'.repeat(40)}`, objectionPeriod: 604800 } })
+  page.paidByBackstop = true
+  await fill(page, 'batch', fx.receipt)
+  await page.$eval('#batchCheck', (b) => b.click())
+  await page.waitForSelector('#batchList li', { timeout: 30000 })
+  const summary = await page.$eval('#batchSummary', (e) => e.textContent)
+  assert.match(summary, /Still to reimburse: 0 tUSD \(0\)\. Already reimbursed: 1\./)
+  assert.match(await page.$eval('#batchList li', (e) => e.textContent), /already reimbursed.*paid through the backstop/)
+  assert.deepEqual(page.errors, [])
+})
+
+test('an amount over the pool cap is not called partly reimbursable', async () => {
+  const page = await open()
+  await fill(page, 'amount', '3')
+  const said = await page.$eval('#expected', (e) => e.textContent)
+  assert.match(said, /over the pool cap/)
+  assert.match(said, /cannot be reimbursed at all/)
 })

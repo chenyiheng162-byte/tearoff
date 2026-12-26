@@ -171,7 +171,7 @@ function memoPreview() {
   const amount = quote(zatoshi, deployment.tokensPerZec)
   const cap = BigInt(deployment.maxPerClaim)
   $('expected').textContent = amount > cap
-    ? `Warning: ${$('amount').value.trim()} TAZ at this rate is ${formatUnits(amount, 6)} tUSD, over the pool cap of ${formatUnits(cap, 6)} tUSD per claim. Paying that much cannot be reimbursed in full.`
+    ? `Warning: ${$('amount').value.trim()} TAZ at this rate is ${formatUnits(amount, 6)} tUSD, over the pool cap of ${formatUnits(cap, 6)} tUSD per claim. A payment over the cap cannot be reimbursed at all, not even in part: send a smaller amount.`
     : `Paying ${$('amount').value.trim()} TAZ should be reimbursed as ${formatUnits(amount, 6)} tUSD${state.ok ? ` to ${payee}` : ''}.`
 }
 
@@ -552,10 +552,12 @@ async function backstopSend(button, functionName, argsOf, signer = anySigner) {
     const released = functionName === 'pay' && BigInt(await read('claimed', args)) > 0n
     const done = released ? 'Closed without paying: the treasurer had already reimbursed this payment. It was paid once.' : { open: 'Claim opened. The contract checked the Zcash payment itself; the treasurer was not involved.',
       pay: 'Settled without the treasurer.', object: 'Objection recorded.' }[functionName]
+    if (functionName === 'pay') batchOutdated() // the payout changes what is still to reimburse
     backstopSay(el('p', { className: 'good', textContent: done }),
       el('dl', {}, el('dt', { textContent: deployment.local ? `Transaction (${place()})` : 'Transaction' }), el('dd', {}, explorer('tx', hash))))
     await Promise.all([openReceipt(), showLedger()])
   } catch (e) {
+    if (sent && functionName === 'pay') batchOutdated()
     if (sent) backstopSay(...unconfirmed(sent, e))
     // The receipt that was pressed for has left the box: what is in it now is not opened on the visitor's behalf.
     else if (pressedFor && $('receipt').value.trim() !== pressedFor) {
@@ -727,7 +729,14 @@ async function batchRow({ line, text }, fetched) {
     const failed = rows.filter((r) => !r.ok && !r.na)
     if (failed.length && failed.every((r) => r.unavailable)) return { ...row, status: 'unchecked', reason: failed.map((r) => r.detail).join('; ') }
     if (failed.length) return { ...row, status: 'rejected', reason: failed.map((r) => `${r.label}: ${r.detail}`).join('; ') }
-    return { ...row, status: paid ? 'reimbursed' : 'valid', reason: '', bas_record: paid }
+    if (paid) return { ...row, status: 'reimbursed', reason: '', bas_record: paid }
+    // The pool does not know the backstop, so a payout made there is asked for separately: it is not still owed.
+    let claim
+    try { claim = await backstopClaim(await claimKey(receipt)) } catch (e) {
+      return { ...row, status: 'unchecked', reason: `the backstop could not be read: ${errorText(e)}` }
+    }
+    if (claim.state === 'paid') return { ...row, status: 'reimbursed', reason: 'paid through the backstop' }
+    return { ...row, status: 'valid', reason: '' }
   } catch (e) {
     return { ...row, status: 'rejected', reason: errorText(e) }
   }
@@ -819,6 +828,7 @@ async function tourRun(example) {
       step(`BNB Chain: ${place()} already reimbursed this output once, and the BNB Attestation Service record matches the receipt.`)
       step(`Second claim, simulated from the treasurer address (nothing sent): ${await trySecondClaim(current)}`)
     } else if (paid) step('BNB Chain: this output was already reimbursed, but the BNB Attestation Service record could not be matched against the receipt just now (the BNB Chain RPC did not answer in full). Wait a minute and replay.')
+    else if (current.claim?.state === 'paid') step('BNB Chain: this output was already paid through the backstop, so there is nothing left to reimburse.')
     // Not $('pay').disabled: the tour itself holds that button off until it finishes.
     else if (rows.every((r) => r.ok)) step('BNB Chain: not reimbursed yet; the Reimburse button under step 2 is live.')
     else if (unavailable) step('BNB Chain: whether this output was reimbursed could not be checked just now, because a server did not answer. That is not a failed check of the payment; wait a minute and replay.')
