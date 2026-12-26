@@ -19,7 +19,8 @@
     "demo": "node scripts/demo.mjs",
     "deploy": "node scripts/deploy.mjs",
     "verify:bnb": "node scripts/verify-bnb.mjs",
-    "deploy:backstop": "node scripts/deploy-backstop.mjs"
+    "deploy:backstop": "node scripts/deploy-backstop.mjs",
+    "test:interaction": "node --test --test-concurrency=1 test/interaction.mjs"
   },
   "dependencies": {
     "@ethereumjs/common": "10.2.0",

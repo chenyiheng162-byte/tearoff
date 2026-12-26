@@ -1,0 +1,139 @@
+// Interaction rules that must hold whatever the servers do. Headless Chrome, no network: lightwalletd, the
+// Zcash full node and BNB Chain are answered from fixtures, and the test moves the BNB state between clicks.
+//   npm run test:interaction     (set CHROME outside macOS)
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import puppeteer from 'puppeteer-core'
+import { toFunctionSelector } from 'viem'
+import { serve } from '../scripts/serve.mjs'
+import { CHROME } from '../scripts/testnet/session.mjs'
+
+const read = (p) => JSON.parse(readFileSync(new URL(p, import.meta.url)))
+const fx = read('../fixtures/payment.json')
+const saved = read('../fixtures/onchain.json')
+const config = read('../web/config.json')
+const deployment = read('../web/deployment.testnet.json')
+const BACKSTOP = '0x1111111111111111111111111111111111111111'
+const CLAIMED = toFunctionSelector('claimed(bytes32)')
+const CLAIMS = toFunctionSelector('claims(bytes32)')
+const word = (v) => BigInt(v).toString(16).padStart(64, '0')
+
+const varint = (n) => { const out = []; for (; n > 127; n = Math.floor(n / 128)) out.push((n % 128) | 128); return [...out, n] }
+const frame = (message) => { const b = Buffer.alloc(5 + message.length); b.writeUInt32BE(message.length, 1); Buffer.from(message).copy(b, 5); return b }
+const raw = Buffer.from(fx.raw, 'hex')
+const lightwalletd = {
+  GetTransaction: Buffer.from([0x0a, ...varint(raw.length), ...raw, 0x10, ...varint(fx.height)]),
+  GetLatestBlock: Buffer.from([0x08, ...varint(fx.height + 20)]),
+  GetBlock: Buffer.from(saved.compactBlock, 'hex'),
+}
+
+let browser, web
+before(async () => {
+  web = await serve(4192)
+  browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--mute-audio', ...(process.env.CI ? ['--no-sandbox'] : [])] })
+})
+after(async () => { await browser?.close(); web?.stop() })
+
+/** A page with fixture servers. page.claimed / page.claimState are what BNB Chain answers; page.hold holds lightwalletd. */
+async function open({ backstop = false } = {}) {
+  const page = await (await browser.createBrowserContext()).newPage()
+  page.held = []
+  page.errors = []
+  page.claimed = `0x${word(0)}`
+  page.claimState = 0
+  page.on('pageerror', (e) => page.errors.push(e.message))
+  await page.setRequestInterception(true)
+  page.on('request', (req) => {
+    const url = req.url()
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }
+    const json = (body, status = 200) => req.respond({ status, headers, contentType: 'application/json', body: JSON.stringify(body) })
+    if (backstop && url.endsWith('/deployment.testnet.json')) {
+      return void json({ ...deployment, backstop: { address: BACKSTOP, objectionPeriod: 604800 } })
+    }
+    if (url.startsWith(web.url)) return void req.continue()
+    if (req.method() === 'OPTIONS') return void req.respond({ status: 204, headers })
+    if (url.startsWith(config.lightwalletd)) {
+      const method = url.split('/').at(-1)
+      const answer = () => req.respond({ status: 200, headers, contentType: 'application/grpc-web+proto', body: frame(lightwalletd[method]) })
+      return void (page.hold && method === 'GetTransaction' ? page.held.push(answer) : answer())
+    }
+    if (url.startsWith(config.fullNode)) {
+      const { method } = JSON.parse(req.postData())
+      const { hash, confirmations, txids, header } = saved.node
+      return void json({ result: method === 'getblock' ? { hash, confirmations, tx: txids } : header })
+    }
+    if ([config.rpc, ...config.rpcFallbacks].some((u) => url.startsWith(u))) {
+      const { id, method, params } = JSON.parse(req.postData())
+      let result = `0x${word(0)}`
+      if (method === 'eth_chainId') result = '0x61'
+      else if (method === 'eth_blockNumber') result = '0x1'
+      else if (method === 'eth_getBlockByNumber') result = { number: '0x1', timestamp: '0x1', hash: `0x${word(1)}`, parentHash: `0x${word(0)}`, transactions: [] }
+      else if (method === 'eth_call') {
+        const { to, data } = params[0]
+        if (data.startsWith(CLAIMED)) result = page.claimed
+        else if (to?.toLowerCase() === BACKSTOP && data.startsWith(CLAIMS)) {
+          // (payee, payableAt, state, amount)
+          result = `0x${word(0xbe01n)}${word(4102444800)}${word(page.claimState)}${word(400000)}`
+        }
+      }
+      return void json({ jsonrpc: '2.0', id, result })
+    }
+    req.abort()
+  })
+  await page.goto(web.url)
+  await page.waitForSelector('body[data-ready]')
+  return page
+}
+const type = (page, id, value) => page.$eval(id, (box, v) => { box.value = v; box.dispatchEvent(new Event('input', { bubbles: true })) }, value)
+const text = (page, id) => page.$eval(id, (n) => n.textContent)
+const waitText = (page, id, re) => page.waitForFunction((i, source) => new RegExp(source).test(document.querySelector(i).textContent), { timeout: 30000 }, id, re.source)
+async function openExample(page) {
+  await type(page, '#receipt', fx.receipt)
+  await page.click('#open')
+  await page.waitForSelector('#pay:not([disabled])', { timeout: 30000 })
+}
+
+test('a failed Reimburse re-reads the chain: already paid stays off, still open comes back', async () => {
+  const page = await open()
+  await openExample(page)
+  // No wallet in this browser, so the payment fails before anything is sent. Nothing has been paid: retry is fine.
+  await page.click('#pay')
+  await waitText(page, '#payResult', /Refused:/)
+  await page.waitForSelector('#pay:not([disabled])', { timeout: 30000 })
+  assert.match(await text(page, '#pay'), /^Reimburse 0\.4 tUSD/)
+  // Now someone else pays it. The next failure must end in the terminal state, not a live button.
+  page.claimed = `0x${word(1)}`
+  await page.click('#pay')
+  await waitText(page, '#payResult', /already been paid, so Reimburse stays off/)
+  assert.equal(await page.$eval('#pay', (n) => n.disabled), true)
+  assert.equal(await text(page, '#pay'), 'Already reimbursed')
+  assert.deepEqual(page.errors, [])
+})
+
+test('a failed backstop send re-reads the claim before its button can be pressed again', async () => {
+  const page = await open({ backstop: true })
+  await openExample(page)
+  await page.waitForFunction(() => !document.getElementById('backstopOpen').hidden, { timeout: 30000 })
+  // The backstop pays it in the meantime; opening a claim now fails (no wallet here) and must not revive.
+  page.claimState = 3
+  await page.click('#openClaim')
+  await waitText(page, '#backstopResult', /Refused:/)
+  await page.waitForFunction(() => document.getElementById('backstopOpen').hidden, { timeout: 30000 })
+  assert.equal(await page.$eval('#openClaim', (n) => n.disabled), true)
+  assert.equal(await text(page, '#pay'), 'Already paid through the backstop')
+  assert.equal(await page.$eval('#pay', (n) => n.disabled), true)
+  assert.deepEqual(page.errors, [])
+})
+
+test('flip refuses trailing junk instead of flipping it, and upper-case receipts are named', async () => {
+  const page = await open()
+  await type(page, '#receipt', `${fx.receipt}xyz`)
+  await page.click('#flip')
+  await waitText(page, '#checks', /nothing before or after/)
+  assert.equal(await page.$eval('#receipt', (n) => n.value), `${fx.receipt}xyz`)
+  await type(page, '#receipt', fx.receipt.toUpperCase())
+  await page.click('#open')
+  await waitText(page, '#checks', /lower-case/)
+  assert.deepEqual(page.errors, [])
+})
