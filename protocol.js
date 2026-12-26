@@ -14,8 +14,15 @@ export function parseMemo(memo) {
 export const encodeReceipt = ({ txid, pool, index, ock }) => `tearoff1.${txid}.${pool}.${index}.${ock}`
 
 export function decodeReceipt(text) {
-  const m = /tearoff1\.([0-9a-f]{64})\.(ironwood|orchard)\.(\d{1,4})\.([0-9a-f]{64})/.exec(String(text).trim())
-  if (!m) throw new Error('not a Tearoff receipt')
+  const whole = String(text).trim()
+  const m = /^tearoff1\.([0-9a-f]{64})\.(ironwood|orchard)\.(\d{1,4})\.([0-9a-f]{64})$/.exec(whole)
+  if (!m) {
+    // A receipt is lower-case hex. Say so, instead of leaving the reader to guess which character is wrong.
+    if (/^tearoff1\./i.test(whole) && /[A-Z]/.test(whole)) {
+      throw new Error('not a Tearoff receipt: receipts are lower-case, and this one has upper-case letters. Paste it exactly as it was issued, without changing the case.')
+    }
+    throw new Error('not a Tearoff receipt: paste the whole receipt on its own, with nothing before or after it')
+  }
   return { txid: m[1], pool: m[2], index: Number(m[3]), ock: m[4] }
 }
 
