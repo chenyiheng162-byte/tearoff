@@ -30,7 +30,7 @@ before(async () => {
 after(async () => { await browser?.close(); web?.stop() })
 
 /** A page whose Zcash transaction fetches can be held back and released by the test. */
-async function open() {
+async function open({ backstop } = {}) {
   const page = await (await browser.createBrowserContext()).newPage()
   page.held = []
   page.errors = []
@@ -39,6 +39,10 @@ async function open() {
   page.on('request', (req) => {
     const url = req.url()
     const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }
+    // The public testnet has no backstop contract yet; a test can pretend it does.
+    if (backstop && url.startsWith(web.url) && url.endsWith('/deployment.testnet.json')) {
+      return void req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...read('../web/deployment.testnet.json'), backstop }) })
+    }
     if (url.startsWith(web.url)) return void req.continue()
     if (req.method() === 'OPTIONS') return void req.respond({ status: 204, headers })
     if (url.startsWith(config.lightwalletd)) {
@@ -54,7 +58,8 @@ async function open() {
     }
     if ([config.rpc, ...config.rpcFallbacks].some((u) => url.startsWith(u))) {
       const { id, method } = JSON.parse(req.postData())
-      return void json({ jsonrpc: '2.0', id, result: method === 'eth_chainId' ? '0x61' : `0x${'0'.repeat(64)}` })
+      const answer = () => json({ jsonrpc: '2.0', id, result: method === 'eth_chainId' ? '0x61' : `0x${'0'.repeat(backstop ? 256 : 64)}` })
+      return void (page.holdRpc && method === 'eth_call' ? page.held.push(answer) : answer())
     }
     req.abort()
   })
@@ -139,4 +144,46 @@ test('receipts that arrive after the transaction id changed are dropped', async 
   await fill(page, 'txid', 'another one')
   await release(page)
   assert.equal(await made(page), '')
+})
+
+test('a claim is not sent for a receipt that changed while the wallet was connecting', async () => {
+  const page = await open({ backstop: { address: `0x${'2'.repeat(40)}` } })
+  await page.evaluate(() => {
+    window.asked = []
+    window.ethereum = {
+      request: ({ method }) => {
+        window.asked.push(method)
+        if (method === 'eth_requestAccounts') return new Promise((r) => { window.connectNow = () => r([`0x${'1'.repeat(40)}`]) })
+        if (method === 'eth_chainId') return Promise.resolve('0x61')
+        if (method === 'wallet_switchEthereumChain') return Promise.resolve(null)
+        return Promise.reject(new Error('not answered here'))
+      },
+    }
+  })
+  await type(page, fx.receipt)
+  await page.click('#open')
+  await ready(page)
+  await page.$eval('#openClaim', (b) => b.click())
+  await page.waitForFunction(() => window.connectNow, { timeout: 30000 })
+  await type(page, 'somebody else entirely')
+  await page.evaluate(() => window.connectNow())
+  await page.waitForFunction(() => !document.getElementById('openClaim').disabled, { timeout: 30000 })
+  assert.deepEqual(await page.evaluate(() => window.asked.filter((m) => m === 'eth_sendTransaction')), [])
+  assert.match(await page.evaluate(() => document.body.textContent), /the receipt changed, so nothing was sent/)
+})
+
+test('a contract check that fails after the receipt changed says nothing about the new one', async () => {
+  const page = await open()
+  await type(page, fx.receipt)
+  await page.click('#open')
+  await ready(page)
+  await settle()
+  page.holdRpc = true
+  await page.$eval('#contractCheck', (b) => b.click())
+  await held(page)
+  await type(page, 'somebody else entirely')
+  page.holdRpc = false
+  await release(page)
+  await page.waitForFunction(() => !document.getElementById('contractCheck').disabled, { timeout: 30000 })
+  assert.doesNotMatch(await page.evaluate(() => document.body.textContent), /Not accepted/)
 })

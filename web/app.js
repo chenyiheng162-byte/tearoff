@@ -371,9 +371,10 @@ async function needReceipt() {
 
 async function runContractCheck() {
   $('contractCheck').disabled = true
+  let item
   try {
     backstopSay(el('p', { textContent: 'Handing the Zcash block and transaction to the contract…' }))
-    const item = await needReceipt()
+    item = await needReceipt()
     const seen = await contractCheck(item)
     if (current !== item) return backstopSay()
     backstopSay(el('ul', { className: 'checks', id: 'contractRows' },
@@ -384,6 +385,8 @@ async function runContractCheck() {
       backstopRow('Payee taken from the memo', `${seen.payee}, ${formatUnits(seen.amount, 6)} tUSD`)))
     await showBackstop()
   } catch (e) {
+    // A refusal of the last receipt is not said about the one now in the box.
+    if (item && current !== item) return backstopSay()
     backstopSay(el('p', { className: 'bad', textContent: `Not accepted: ${errorText(e)}` }))
   } finally {
     $('contractCheck').disabled = false
@@ -444,6 +447,7 @@ async function anySigner() {
 
 async function backstopSend(button, functionName, argsOf, signer = anySigner) {
   button.disabled = true
+  const pressedFor = $('receipt').value.trim()
   try {
     const args = await argsOf()
     backstopSay(el('p', { textContent: 'Sending…' }))
@@ -452,6 +456,9 @@ async function backstopSend(button, functionName, argsOf, signer = anySigner) {
     const call = { address: deployment.backstop.address, abi: BACKSTOP_ABI, functionName, args, account: wallet.account }
     await pub.simulateContract(call)
     if (!deployment.local) await requireGas(pub, wallet.account.address, () => pub.estimateContractGas(call))
+    // As for Reimburse: nothing is sent for a receipt that is no longer in the box. (With an empty box, needReceipt
+    // fills in the example, which is then what was pressed for.)
+    if (pressedFor && $('receipt').value.trim() !== pressedFor) throw new Error('the receipt changed, so nothing was sent')
     const hash = await wallet.writeContract(call)
     if ((await pub.waitForTransactionReceipt({ hash })).status !== 'success') throw new Error('the transaction reverted')
     // A claim the pool paid in the meantime is closed without a second payout.
