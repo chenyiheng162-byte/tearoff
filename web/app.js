@@ -431,6 +431,15 @@ async function showClaim() {
   if (claim.state === 'objected' || claim.state === 'paid' || current.paid && claim.state !== 'waiting') again()
 }
 
+/**
+ * Once a transaction is out, a failed read is not a refusal: it may still go through. Says so, with the hash,
+ * instead of "Refused".
+ */
+const unconfirmed = (hash, e) => [
+  el('p', { className: 'bad', textContent: `Sent, but this page could not confirm the result: ${errorText(e)}. It may have gone through. Check the transaction, then press Open receipt to see what BNB Chain says.` }),
+  el('dl', {}, el('dt', { textContent: deployment.local ? `Transaction (${place()})` : 'Transaction' }), el('dd', {}, explorer('tx', hash))),
+]
+
 /** Opening and paying can be sent by anyone, so any BNB Chain account will do. */
 async function anySigner() {
   if (deployment.local) {
@@ -448,6 +457,7 @@ async function anySigner() {
 async function backstopSend(button, functionName, argsOf, signer = anySigner) {
   button.disabled = true
   const pressedFor = $('receipt').value.trim()
+  let sent // the hash of a transaction that is out and has not been seen to revert
   try {
     const args = await argsOf()
     backstopSay(el('p', { textContent: 'Sending…' }))
@@ -459,8 +469,8 @@ async function backstopSend(button, functionName, argsOf, signer = anySigner) {
     // As for Reimburse: nothing is sent for a receipt that is no longer in the box. (With an empty box, needReceipt
     // fills in the example, which is then what was pressed for.)
     if (pressedFor && $('receipt').value.trim() !== pressedFor) throw new Error('the receipt changed, so nothing was sent')
-    const hash = await wallet.writeContract(call)
-    if ((await pub.waitForTransactionReceipt({ hash })).status !== 'success') throw new Error('the transaction reverted')
+    const hash = sent = await wallet.writeContract(call)
+    if ((await pub.waitForTransactionReceipt({ hash })).status !== 'success') { sent = undefined; throw new Error('the transaction reverted') }
     // A claim the pool paid in the meantime is closed without a second payout.
     const released = functionName === 'pay' && BigInt(await read('claimed', args)) > 0n
     const done = released ? 'Closed without paying: the treasurer had already reimbursed this payment. It was paid once.' : { open: 'Claim opened. The contract checked the Zcash payment itself; the treasurer was not involved.',
@@ -469,7 +479,8 @@ async function backstopSend(button, functionName, argsOf, signer = anySigner) {
       el('dl', {}, el('dt', { textContent: deployment.local ? `Transaction (${place()})` : 'Transaction' }), el('dd', {}, explorer('tx', hash))))
     await Promise.all([openReceipt(), showLedger()])
   } catch (e) {
-    backstopSay(el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
+    if (sent) backstopSay(...unconfirmed(sent, e))
+    else backstopSay(el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
   } finally {
     button.disabled = false
   }
@@ -747,6 +758,7 @@ async function reimburse() {
   const item = current
   const { receipt, opened, result, amount } = item
   $('pay').disabled = true
+  let sent
   try {
     out.replaceChildren(el('p', { textContent: 'Sending…' }))
     const wallet = await treasurerSigner()
@@ -761,9 +773,9 @@ async function reimburse() {
     if (!deployment.local) await requireGas(pub, wallet.account.address, () => pub.estimateContractGas(call))
     // Connecting a wallet takes a while; nothing is sent for a receipt that is no longer on screen.
     if (current !== item) throw new Error('the receipt changed, so nothing was sent')
-    const hash = await wallet.writeContract({ address: deployment.pool, abi: poolAbi, functionName: 'reimburse', args })
+    const hash = sent = await wallet.writeContract({ address: deployment.pool, abi: poolAbi, functionName: 'reimburse', args })
     const rec = await pub.waitForTransactionReceipt({ hash })
-    if (rec.status !== 'success') throw new Error('the transaction reverted')
+    if (rec.status !== 'success') { sent = undefined; throw new Error('the transaction reverted') }
     const [attestation, balance] = await Promise.all([
       read('claimed', [key]),
       pub.readContract({ address: deployment.token, abi: tokenAbi, functionName: 'balanceOf', args: [result.memo.payee] }),
@@ -781,6 +793,8 @@ async function reimburse() {
       ), ...(still ? secondClaim() : []))
     await Promise.all([showLedger(), showBackstop()])
   } catch (e) {
+    // The button stays off after a send: opening the receipt again asks the pool first.
+    if (sent) { batchOutdated(); return out.replaceChildren(...unconfirmed(sent, e)) }
     if (current === item) $('pay').disabled = false
     out.replaceChildren(el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
   }
