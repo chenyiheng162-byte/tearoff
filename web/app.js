@@ -41,6 +41,7 @@ async function copyText(button, text) {
 const zec = (zatoshi) => formatUnits(BigInt(zatoshi), 8)
 const short = (s) => `${s.slice(0, 10)}…${s.slice(-8)}`
 const errorText = (e) => (e instanceof BaseError ? e.shortMessage + (e.walk((x) => x.data?.errorName)?.data?.errorName ? ` (${e.walk((x) => x.data?.errorName).data.errorName})` : '') : e.message)
+const errorName = (e) => e?.walk?.((x) => x.data?.errorName)?.data?.errorName
 
 let config, deployment, core
 
@@ -428,15 +429,19 @@ async function showClaim() {
   else if (claim.state === 'none') {
     box.textContent = 'No claim is open for this payment.'
     $('backstopOpen').hidden = false
+    $('openClaim').disabled = false
   } else if (claim.state === 'waiting') {
     const due = Number((await publicClient().getBlock()).timestamp) >= claim.payableAt
     box.textContent = `Claim open: ${formatUnits(claim.amount, 6)} tUSD to ${claim.payee}. ` +
       (current.paid ? 'The treasurer has reimbursed it since, so this claim will pay nothing; triggering it only frees the money set aside.'
-        : due ? 'The time to object is over; anyone can trigger the payout.' : `The treasurer can object until ${utc(claim.payableAt)}; after that anyone can trigger the payout.`)
+        : due ? 'The time to object is over; anyone can trigger the payout.' : `The treasurer can object until ${utc(claim.payableAt)}; after that anyone can trigger the payout.`) +
+      (current.paid ? '' : ' The treasurer can still reimburse from the pool in step 2 instead; that closes this claim without a second payout.')
     $('backstopPay').hidden = !due && !deployment.local
+    $('backstopPay').disabled = $('backstopPay').hidden
     $('backstopPay').textContent = due ? 'Trigger the payout' : `Skip the waiting time and trigger the payout (${place()} only)`
     $('backstopObject').hidden = due
-  } else if (claim.state === 'objected') box.textContent = 'The treasurer objected to this claim. The reason is public on BNB Chain.'
+    $('objectSend').disabled = due
+  } else if (claim.state === 'objected') box.textContent = 'The treasurer objected to this claim, so the backstop will not pay it. The reason is public on BNB Chain. The treasurer can still change their mind and reimburse from the pool in step 2.'
   else box.textContent = `Settled through the backstop: ${formatUnits(claim.amount, 6)} tUSD, payee ${claim.payee}.`
   if (claim.state === 'objected' || claim.state === 'paid' || current.paid && claim.state !== 'waiting') again()
 }
@@ -490,10 +495,21 @@ async function backstopSend(button, functionName, argsOf, signer = anySigner) {
     await Promise.all([openReceipt(), showLedger()])
   } catch (e) {
     if (sent) backstopSay(...unconfirmed(sent, e))
-    else backstopSay(el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
-  } finally {
-    button.disabled = false
+    else {
+      // The state may have moved under this button (someone else paid, objected, or opened the claim).
+      // Re-read it first; only a button the refreshed state still offers may be pressed again.
+      let refreshed = true
+      try { if ($('receipt').value.trim()) await openReceipt(); else await showBackstop() } catch { refreshed = false }
+      const terminal = ['AlreadyClaimed', 'AlreadyOpened', 'NotWaiting'].includes(errorName(e))
+      button.disabled = !refreshed || terminal ||
+        (button === $('openClaim') ? $('backstopOpen').hidden : button === $('backstopPay') ? $('backstopPay').hidden : $('backstopObject').hidden)
+      backstopSay(el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }),
+        ...(refreshed ? [] : [el('p', { className: 'fine', textContent: 'The current state could not be re-read from the BNB Chain RPC just now, so this button stays off. Wait a minute, open the receipt again, and then decide.' })]))
+      return
+    }
   }
+  button.disabled = button === $('openClaim') ? $('backstopOpen').hidden
+    : button === $('backstopPay') ? $('backstopPay').hidden : $('backstopObject').hidden
 }
 
 const openClaim = () => backstopSend($('openClaim'), 'open', async () => {
@@ -603,7 +619,7 @@ async function openReceipt() {
       if (run !== openRun) return
       $('pay').disabled = !rows.every((r) => r.ok) || claim.state === 'paid'
       if (claim.state === 'paid') $('pay').textContent = 'Already paid through the backstop'
-      else if (amount !== undefined) $('pay').textContent = `Reimburse ${formatUnits(amount, 6)} tUSD`
+      else if (amount !== undefined) $('pay').textContent = `Reimburse ${formatUnits(amount, 6)} tUSD${claim.state === 'objected' ? ' (claim objected)' : ''}`
     }
     await showBackstop()
   } catch (e) {
@@ -763,6 +779,33 @@ function showEvidence(example) {
   $('evidence').replaceChildren('Check it elsewhere: ', ...items.flatMap((a, i) => (i ? [' · ', a] : [a])))
 }
 
+/** After a failed payment, ask the chain where this output stands before the button may be pressed again. */
+async function refreshPayState(item, failure) {
+  if (current !== item) return 'stale'
+  const terminalPool = errorName(failure) === 'AlreadyClaimed'
+  const terminalBackstop = /backstop already paid/.test(errorText(failure))
+  const settle = (text) => { $('pay').textContent = text; $('pay').disabled = true; return 'paid' }
+  try {
+    const key = await claimKey(item.receipt)
+    const [uid, claim] = await Promise.all([read('claimed', [key]), backstopClaim(key)])
+    if (current !== item) return 'stale'
+    item.claim = claim
+    if (BigInt(uid) > 0n || terminalPool) { if (BigInt(uid) > 0n) item.paid = uid; return settle('Already reimbursed') }
+    if (claim.state === 'paid' || terminalBackstop) return settle('Already paid through the backstop')
+    $('pay').disabled = !item.rows.every((r) => r.ok)
+    if (item.amount !== undefined) {
+      $('pay').textContent = `Reimburse ${formatUnits(item.amount, 6)} tUSD${claim.state === 'objected' ? ' (claim objected)' : ''}`
+    }
+    return 'open'
+  } catch {
+    if (current !== item) return 'stale'
+    if (terminalPool) return settle('Already reimbursed')
+    if (terminalBackstop) return settle('Already paid through the backstop')
+    $('pay').disabled = true
+    return 'unknown'
+  }
+}
+
 async function reimburse() {
   const out = $('payResult')
   const item = current
@@ -805,8 +848,13 @@ async function reimburse() {
   } catch (e) {
     // The button stays off after a send: opening the receipt again asks the pool first.
     if (sent) { batchOutdated(); return out.replaceChildren(...unconfirmed(sent, e)) }
-    if (current === item) $('pay').disabled = false
     out.replaceChildren(el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
+    const state = await refreshPayState(item, e)
+    if (current === item && state === 'paid') {
+      out.append(el('p', { className: 'fine', textContent: 'This output has already been paid, so Reimburse stays off. Open the receipt again to see the record.' }))
+    } else if (current === item && state === 'unknown') {
+      out.append(el('p', { className: 'fine', textContent: 'The current state could not be re-read from the BNB Chain RPC just now, so Reimburse stays off. Wait a minute and open the receipt again before retrying.' }))
+    }
   }
 }
 
