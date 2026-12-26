@@ -137,3 +137,28 @@ test('flip refuses trailing junk instead of flipping it, and upper-case receipts
   await waitText(page, '#checks', /lower-case/)
   assert.deepEqual(page.errors, [])
 })
+
+test('the tour locks the other buttons and inputs until it is done', async () => {
+  const page = await open()
+  page.hold = true
+  await page.click('#tour')
+  for (let i = 0; !page.held.length; i++) {
+    assert.ok(i < 200, 'the tour never asked for the transaction')
+    await new Promise((r) => setTimeout(r, 50))
+  }
+  const locked = await page.evaluate(() => ['example', 'flip', 'open', 'pay', 'batchCheck', 'contractCheck',
+    'practice', 'tear', 'noir', 'receipt', 'payee', 'batch'].map((id) => document.getElementById(id).disabled))
+  assert.deepEqual(locked, Array(12).fill(true))
+  // Pressing them anyway changes nothing: the receipt box still holds what the tour put there.
+  await page.evaluate(() => { document.getElementById('flip').click(); document.getElementById('example').click() })
+  assert.equal(await page.$eval('#receipt', (n) => n.value), '')
+  page.hold = false
+  page.held.splice(0).forEach((f) => f())
+  await page.waitForSelector('#steps[data-done]', { timeout: 30000 })
+  assert.match(await text(page, '#steps'), /Treasurer: that receipt opens 0\.01 TAZ/)
+  const free = await page.evaluate(() => ['example', 'flip', 'open', 'batchCheck', 'contractCheck',
+    'practice', 'tear', 'receipt', 'payee'].map((id) => document.getElementById(id).disabled))
+  assert.deepEqual(free, Array(9).fill(false))
+  assert.equal(await page.$eval('#pay', (n) => n.disabled), false)
+  assert.deepEqual(page.errors, [])
+})
