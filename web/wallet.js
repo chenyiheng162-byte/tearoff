@@ -32,8 +32,11 @@ export async function ensureChain(wallet, chain) {
   if ((await wallet.getChainId()) !== chain.id) throw new Error(`The wallet is not on ${where}. Switch it to ${where} (chain id ${chain.id}) and press the button again.`)
 }
 
-/** Asks the wallet for an account on `chain`. Returns a wallet client that is already on that chain. */
-export async function connect(provider, chain) {
+/**
+ * Asks the wallet for an account on `chain`. Returns a wallet client that is already on that chain.
+ * `allow` throws for an account that may not act here, before the wallet is asked to add or switch anything.
+ */
+export async function connect(provider, chain, allow) {
   let accounts
   try {
     accounts = await provider.request({ method: 'eth_requestAccounts' })
@@ -42,6 +45,7 @@ export async function connect(provider, chain) {
     throw e
   }
   if (!accounts?.length) throw new Error('The wallet has no account to use. Unlock it, pick an account and press the button again.')
+  allow?.(accounts[0])
   const wallet = createWalletClient({ chain, transport: custom(provider), account: accounts[0] })
   await ensureChain(wallet, chain)
   return wallet

@@ -56,6 +56,12 @@ test('declining the connection, and a wallet with no account, are explained', as
   await assert.rejects(() => connect(emptyWallet({ install: false, accounts: [] }).eth, bsc), /no account to use/)
 })
 
+test('an account that may not act is refused before it is asked to add or switch a chain', async () => {
+  const { eth, log } = emptyWallet({ install: false })
+  await assert.rejects(() => connect(eth, bsc, () => { throw new Error('Only the pool treasurer can reimburse') }), /Only the pool treasurer/)
+  assert.deepEqual(log.filter((m) => m.startsWith('wallet_')), [])
+})
+
 test('a wallet that reports another chain after the switch is caught', async () => {
   const { eth } = emptyWallet({ install: false, chains: ['0x1', '0x61'] })
   const real = eth.request

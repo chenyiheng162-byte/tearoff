@@ -147,6 +147,7 @@ async function payeeFromNoir() {
     if (!evm) throw new Error('This Noir Wallet has no BNB Chain account enabled. Type the address instead.')
     $('noirStatus').textContent = 'Waiting for Noir Wallet: unlock it and answer its window.'
     const [account] = await evm.request({ method: 'eth_requestAccounts' })
+    if (!account) throw new Error('This Noir Wallet gave no BNB Chain account. Type the address instead.')
     $('payee').value = account
     memoPreview()
     $('noirStatus').textContent = 'BNB address taken from Noir Wallet.'
@@ -478,11 +479,11 @@ async function treasurerSigner() {
   }
   const provider = getNoirWallet()?.ethereum ?? window.ethereum
   if (!provider) throw new Error('Connect the treasurer wallet (BSC testnet) to reimburse. No BNB Chain wallet was found in this browser.')
-  const wallet = await connect(provider, chain())
-  if (wallet.account.address.toLowerCase() !== deployment.treasurer.toLowerCase()) {
-    throw new Error(`Only the pool treasurer ${short(deployment.treasurer)} can reimburse; this wallet is on ${short(wallet.account.address)}. Switch the wallet to the treasurer account, or just verify the receipt and the ledger.`)
-  }
-  return wallet
+  return connect(provider, chain(), (account) => {
+    if (account.toLowerCase() !== deployment.treasurer.toLowerCase()) {
+      throw new Error(`Only the pool treasurer ${short(deployment.treasurer)} can reimburse; this wallet is on ${short(account)}. Switch the wallet to the treasurer account, or just verify the receipt and the ledger.`)
+    }
+  })
 }
 
 /** Everything checked about one receipt, for the single view and for a batch. Throws if the key opens nothing. */
