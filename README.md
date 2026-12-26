@@ -226,7 +226,8 @@ NOIR_EXTENSION=<checkout>/packages/extension/e2e-dist/testnet-build-check npm ru
 - Two public servers agreeing is not consensus verification: see "Checking the payment on chain".
 - The lightwalletd server sees which transaction ids and blocks a browser asks for, the full node sees
   the block heights (and the txid only if you run the hand-check command), and the BNB RPC server sees
-  which claim keys it looks up.
+  which claim keys it looks up (the page asks publicnode first; only if that node fails it asks
+  data-seed-prebsc-1-s1.bnbchain.org, then drpc.org).
 - An OCK that opens an output shows the holder has the sender's view of it, not who they are.
 - A payer and merchant who collude (kickback) are not detected. The demo rate and tUSD are fake.
 
