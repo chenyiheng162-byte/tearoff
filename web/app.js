@@ -657,13 +657,16 @@ function dropReceipt() {
   return ++openRun
 }
 
+/** "Copy link" hands out …#r=<receipt>; pasted into the box, that link means the receipt after #r=. */
+const unlinked = (text) => text.trim().replace(/^https?:\/\/[^\s#]*#r=/, '')
+
 async function openReceipt() {
   const list = $('checks')
   const run = dropReceipt()
   shownFor = $('receipt').value.trim()
   try {
     if (!$('receipt').value.trim()) throw new Error('Paste a receipt first, or press the example button at the top.')
-    const receipt = decodeReceipt($('receipt').value)
+    const receipt = decodeReceipt(unlinked($('receipt').value))
     list.replaceChildren(el('li', { textContent: 'Fetching the transaction…' }))
     const tx = await transaction(receipt.txid)
     if (run !== openRun) return
@@ -1013,7 +1016,7 @@ async function main() {
   $('pay').onclick = reimburse
   $('practice').onclick = startPractice
   $('flip').onclick = () => {
-    const v = $('receipt').value.trim()
+    const v = unlinked($('receipt').value)
     // Only a whole receipt has a key to change. With trailing junk in the box, flipping the junk would
     // leave the key untouched and the demonstration would prove nothing; openReceipt says what is wrong.
     try { decodeReceipt(v) } catch { return openReceipt() }
