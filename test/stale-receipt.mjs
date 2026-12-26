@@ -215,3 +215,22 @@ test('a payment that was sent but cannot be confirmed is not called refused', as
   assert.ok(said.includes(`0x${'ab'.repeat(32)}`))
   assert.equal((await state(page)).pay, 'off')
 })
+
+test('Copy link says whether it copied, and offers the link by hand when it could not', async () => {
+  const page = await open()
+  await tearOff(page)
+  await page.waitForSelector('#copyLink', { timeout: 30000 })
+  const offered = []
+  page.on('dialog', (d) => { offered.push(d.defaultValue()); void d.dismiss() })
+  const press = async (writeText, label) => {
+    await page.evaluate((ok) => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => (ok ? Promise.resolve() : Promise.reject(new Error('refused'))) } }) }, writeText)
+    await page.$eval('#copyLink', (b) => b.click())
+    await page.waitForFunction((t) => document.getElementById('copyLink').textContent === t, { timeout: 10000 }, label)
+  }
+  await press(true, 'Copied')
+  assert.deepEqual(offered, [])
+  await press(false, 'Copy failed')
+  for (let i = 0; !offered.length; i++) { assert.ok(i < 100, 'no link was offered'); await new Promise((r) => setTimeout(r, 50)) }
+  assert.match(offered[0], /#r=/)
+  assert.deepEqual(page.errors, [])
+})
