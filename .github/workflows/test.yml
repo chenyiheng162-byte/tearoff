@@ -18,6 +18,10 @@ jobs:
       - run: npm run test:stale
         env:
           CHROME: /usr/bin/google-chrome
+      # Interaction rules between clicks (locked controls, changed receipts). Offline: answered from fixtures.
+      - run: npm run test:interaction
+        env:
+          CHROME: /usr/bin/google-chrome
 
   # The page in headless Chrome. It asks public Zcash and BSC servers, so it runs on request, not on every push.
   page:

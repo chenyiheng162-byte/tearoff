@@ -42,13 +42,18 @@ async function unary(base, method, message) {
   const frame = new Uint8Array(5 + message.length)
   new DataView(frame.buffer).setUint32(1, message.length)
   frame.set(message, 5)
-  const res = await fetch(base + SERVICE + method, {
-    method: 'POST',
-    headers: { 'content-type': 'application/grpc-web+proto', 'x-grpc-web': '1' },
-    body: frame,
-  })
-  if (!res.ok) throw new Error(`lightwalletd HTTP ${res.status}`)
-  if (res.headers.get('grpc-status') > '0') throw new Error(decodeURIComponent(res.headers.get('grpc-message') || 'gRPC error'))
+  let res
+  try {
+    res = await fetch(base + SERVICE + method, {
+      method: 'POST',
+      headers: { 'content-type': 'application/grpc-web+proto', 'x-grpc-web': '1' },
+      body: frame,
+    })
+  } catch (e) {
+    throw new Error(`lightwalletd (the Zcash server that serves transactions) could not be reached (${e.message}). Check your connection, wait a minute and try again.`)
+  }
+  if (!res.ok) throw new Error(`lightwalletd (the Zcash server that serves transactions) answered HTTP ${res.status}. Wait a minute and try again.`)
+  if (res.headers.get('grpc-status') > '0') throw new Error(`lightwalletd: ${decodeURIComponent(res.headers.get('grpc-message') || 'gRPC error')}`)
   return firstMessage(new Uint8Array(await res.arrayBuffer()))
 }
 
@@ -61,7 +66,7 @@ export async function getTransaction(base, txid) {
   const hash = hexToBytes(txid).reverse()
   // TxFilter { bytes hash = 3; }
   const reply = fields(await unary(base, 'GetTransaction', new Uint8Array([0x1a, 32, ...hash])))
-  if (!reply[1]) throw new Error('transaction not found')
+  if (!reply[1]) throw new Error('lightwalletd does not have this transaction yet. A block takes about 75 seconds; wait a minute and try again.')
   const height = reply[2] ?? 0n
   // 0 = in the mempool, 2^64-1 = seen on a fork only.
   return { raw: bytesToHex(reply[1]), height: height === 0xffffffffffffffffn ? 0 : Number(height) }

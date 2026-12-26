@@ -3,9 +3,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { loadCore } from '../web/core.js'
-import { hexToBytes, parseCompactBlock } from '../web/lightwalletd.js'
+import { getTransaction, hexToBytes, parseCompactBlock } from '../web/lightwalletd.js'
 import { validSolution } from '../web/equihash.js'
-import { crossCheck, headerFields, headerHash, meetsTarget, merkleRoot } from '../web/onchain.js'
+import { crossCheck, headerFields, headerHash, meetsTarget, merkleRoot, rpc } from '../web/onchain.js'
 import { decodeReceipt } from '../web/protocol.js'
 
 const read = (p) => readFileSync(new URL(p, import.meta.url))
@@ -75,4 +75,13 @@ test('too shallow fails, and a silent full node is reported as unavailable, not 
   const out = await check({ node: null, nodeError: 'rate limited' })
   assert.equal(out.ok, false)
   assert.equal(out.rows.find((x) => x.id === 'node').unavailable, true)
+})
+
+test('a dead server is named, with a next step, and the depth row explains a difference of one', async () => {
+  await assert.rejects(rpc('http://127.0.0.1:1', 'getblock', []), /Zcash full node \(the second source\).*wait a minute/)
+  await assert.rejects(getTransaction('http://127.0.0.1:1', fx.txid), /lightwalletd.*could not be reached.*wait a minute/)
+  const out = await check()
+  assert.match(out.rows.find((x) => x.id === 'depth').detail, /difference of one from the lightwalletd count/)
+  const silent = await check({ node: null, nodeError: 'the Zcash full node (the second source) is rate limited' })
+  assert.match(silent.rows.find((x) => x.id === 'node').detail, /^not cross-checked: the Zcash full node/)
 })
