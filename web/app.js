@@ -236,7 +236,6 @@ function dropReceipts() {
 }
 
 /** The viewing key is used for this one derivation and is never stored or sent. */
-let tearRun = 0
 async function makeReceipts(ufvkSource) {
   const box = $('receipts')
   const run = dropReceipts()
