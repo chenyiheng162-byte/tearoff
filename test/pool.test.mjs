@@ -109,8 +109,13 @@ test('the deploy script pays the real example once; running it again pays nothin
 
 test('receipt and memo parsing, and the checks a treasurer relies on', () => {
   const receipt = { ...out }
-  assert.deepEqual(decodeReceipt(`https://x/#r=${encodeReceipt(receipt)}`), receipt)
-  assert.throws(() => decodeReceipt('tearoff1.nope'))
+  assert.deepEqual(decodeReceipt(encodeReceipt(receipt)), receipt)
+  assert.throws(() => decodeReceipt('tearoff1.nope'), /nothing before or after/)
+  // Nothing may ride along: a receipt found inside other text, or with one hex character too many, is refused.
+  assert.throws(() => decodeReceipt(`hello ${encodeReceipt(receipt)}`), /nothing before or after/)
+  assert.throws(() => decodeReceipt(`${encodeReceipt(receipt)}a`), /nothing before or after/)
+  assert.throws(() => decodeReceipt(`https://x/#r=${encodeReceipt(receipt)}`), /nothing before or after/)
+  assert.throws(() => decodeReceipt(encodeReceipt(receipt).toUpperCase()), /lower-case/)
   assert.equal(parseMemo('invoice 7'), null)
   const opened = { txid: out.txid, receiver: merchant.receiver, memo: memoFor(d.pool, payee) }
   const input = { receipt, opened, height: 100, tip: 102, deployment: d, merchants: [merchant] }
