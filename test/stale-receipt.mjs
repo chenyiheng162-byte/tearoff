@@ -1,0 +1,113 @@
+// The Reimburse button must belong to the receipt in the box. Headless Chrome, no network: lightwalletd, the
+// Zcash full node and BNB Chain are answered from fixtures, and the pool says nothing has been paid.
+//   npm run test:stale     (set CHROME outside macOS)
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import puppeteer from 'puppeteer-core'
+import { serve } from '../scripts/serve.mjs'
+import { CHROME } from '../scripts/testnet/session.mjs'
+
+const read = (p) => JSON.parse(readFileSync(new URL(p, import.meta.url)))
+const fx = read('../fixtures/payment.json')
+const saved = read('../fixtures/onchain.json')
+const config = read('../web/config.json')
+
+const varint = (n) => { const out = []; for (; n > 127; n = Math.floor(n / 128)) out.push((n % 128) | 128); return [...out, n] }
+const frame = (message) => { const b = Buffer.alloc(5 + message.length); b.writeUInt32BE(message.length, 1); Buffer.from(message).copy(b, 5); return b }
+const raw = Buffer.from(fx.raw, 'hex')
+const lightwalletd = {
+  GetTransaction: Buffer.from([0x0a, ...varint(raw.length), ...raw, 0x10, ...varint(fx.height)]),
+  GetLatestBlock: Buffer.from([0x08, ...varint(fx.height + 20)]),
+  GetBlock: Buffer.from(saved.compactBlock, 'hex'),
+}
+
+let browser, web
+before(async () => {
+  web = await serve(4191)
+  browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--mute-audio', ...(process.env.CI ? ['--no-sandbox'] : [])] })
+})
+after(async () => { await browser?.close(); web?.stop() })
+
+/** A page whose Zcash transaction fetches can be held back and released by the test. */
+async function open() {
+  const page = await (await browser.createBrowserContext()).newPage()
+  page.held = []
+  page.errors = []
+  page.on('pageerror', (e) => page.errors.push(e.message))
+  await page.setRequestInterception(true)
+  page.on('request', (req) => {
+    const url = req.url()
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }
+    if (url.startsWith(web.url)) return void req.continue()
+    if (req.method() === 'OPTIONS') return void req.respond({ status: 204, headers })
+    if (url.startsWith(config.lightwalletd)) {
+      const method = url.split('/').at(-1)
+      const answer = () => req.respond({ status: 200, headers, contentType: 'application/grpc-web+proto', body: frame(lightwalletd[method]) })
+      return void (page.hold && method === 'GetTransaction' ? page.held.push(answer) : answer())
+    }
+    const json = (body) => req.respond({ status: 200, headers, contentType: 'application/json', body: JSON.stringify(body) })
+    if (url.startsWith(config.fullNode)) {
+      const { method } = JSON.parse(req.postData())
+      const { hash, confirmations, txids, header } = saved.node
+      return void json({ result: method === 'getblock' ? { hash, confirmations, tx: txids } : header })
+    }
+    if ([config.rpc, ...config.rpcFallbacks].some((u) => url.startsWith(u))) {
+      const { id, method } = JSON.parse(req.postData())
+      return void json({ jsonrpc: '2.0', id, result: method === 'eth_chainId' ? '0x61' : `0x${'0'.repeat(64)}` })
+    }
+    req.abort()
+  })
+  await page.goto(web.url)
+  await page.waitForSelector('body[data-ready]')
+  return page
+}
+const state = (page) => page.evaluate(() => ({
+  pay: document.getElementById('pay').disabled ? 'off' : document.getElementById('pay').textContent,
+  checks: document.querySelectorAll('#checks li').length,
+  seen: !document.getElementById('seen').hidden,
+  text: document.getElementById('checks').textContent,
+}))
+const type = (page, value) => page.$eval('#receipt', (box, v) => { box.value = v; box.dispatchEvent(new Event('input', { bubbles: true })) }, value)
+const ready = (page) => page.waitForSelector('#pay:not([disabled])', { timeout: 30000 })
+const settle = () => new Promise((r) => setTimeout(r, 1500))
+const release = async (page) => { page.hold = false; page.held.splice(0).forEach((f) => f()); await settle() }
+const held = async (page) => { for (let i = 0; !page.held.length; i++) { assert.ok(i < 200, 'the transaction was never asked for'); await new Promise((r) => setTimeout(r, 50)) } }
+
+test('editing the receipt takes the old checks and the Reimburse button with it', async () => {
+  const page = await open()
+  await type(page, fx.receipt)
+  await page.click('#open')
+  await ready(page)
+  assert.match((await state(page)).pay, /^Reimburse 0\.4 tUSD/)
+  await type(page, 'somebody else entirely')
+  assert.deepEqual(await state(page), { pay: 'off', checks: 0, seen: false, text: '' })
+  assert.deepEqual(page.errors, [])
+})
+
+test('an answer that arrives after the receipt was changed is dropped', async () => {
+  const page = await open()
+  page.hold = true
+  await type(page, fx.receipt)
+  await page.click('#open')
+  await held(page)
+  await type(page, 'somebody else entirely')
+  await release(page)
+  assert.deepEqual(await state(page), { pay: 'off', checks: 0, seen: false, text: '' })
+})
+
+test('a slow first check does not overwrite a later one', async () => {
+  const page = await open()
+  page.hold = true
+  await type(page, fx.receipt)
+  await page.click('#open')
+  await held(page)
+  await type(page, 'not a receipt')
+  await page.click('#open')
+  await settle()
+  await release(page)
+  const now = await state(page)
+  assert.equal(now.pay, 'off')
+  assert.match(now.text, /Receipt rejected/)
+  assert.equal(now.seen, false)
+})
