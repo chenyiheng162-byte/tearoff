@@ -32,14 +32,17 @@
 <section>
   <h2><span>1</span> Contributor</h2>
   <p>Pay the merchant from a shielded wallet, with this memo. It ties the payment to one pool and to your BNB address.</p>
-  <label>Merchant (testnet)<code id="merchant"></code></label>
-  <label>Your BNB Chain address<input id="payee" spellcheck="false" placeholder="0x…"></label>
+  <label>Merchant (testnet): <b id="merchantName"></b><code id="merchant"></code></label>
+  <p class="fine" id="rate"></p>
+  <label>Your BNB Chain address (the reimbursement goes here)<input id="payee" spellcheck="false" placeholder="0x…"></label>
+  <p class="fine" id="payeeCheck" aria-live="polite"></p>
   <button id="noirPayee" class="ghost small">Use my Noir Wallet BNB address</button>
   <label>Memo to send<code id="memo"></code></label>
   <div class="row">
     <label class="narrow">Amount (TAZ)<input id="amount" value="0.01"></label>
     <button id="noir" class="ghost">Pay with Noir Wallet</button>
   </div>
+  <p class="fine" id="expected" aria-live="polite"></p>
   <p class="fine" id="noirStatus">Noir Wallet buttons use @noir-wallet/sdk. The page was tested with the real extension up to finding it; address, key export and paying were tested against a mock only. No payment has been made with the real extension.</p>
   <hr>
   <label>Transaction id<input id="txid" spellcheck="false"></label>

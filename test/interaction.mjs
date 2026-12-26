@@ -162,3 +162,24 @@ test('the tour locks the other buttons and inputs until it is done', async () =>
   assert.equal(await page.$eval('#pay', (n) => n.disabled), false)
   assert.deepEqual(page.errors, [])
 })
+
+test('step 1 names the merchant, the rate, the cap and the expected reimbursement, and checks the payee', async () => {
+  const page = await open()
+  assert.equal(await text(page, '#merchantName'), 'Test hosting co. (demo merchant)')
+  assert.match(await text(page, '#rate'), /40 tUSD per ZEC.*cap: 100 tUSD.*at most 2\.5 TAZ/)
+  assert.match(await text(page, '#expected'), /Paying 0\.01 TAZ should be reimbursed as 0\.4 tUSD/)
+  await type(page, '#amount', '3')
+  assert.match(await text(page, '#expected'), /over the pool cap of 100 tUSD/)
+  await type(page, '#amount', '0.01')
+  const payee = '0xbe01f582229d381d6b9aade5ec4a0df64715eebd'
+  await type(page, '#payee', payee)
+  assert.match(await text(page, '#payeeCheck'), /no EIP-55 checksum.*Reimbursement will go to 0xbe01/)
+  assert.match(await text(page, '#memo'), /^tearoff1:97:/)
+  assert.match(await text(page, '#expected'), /0\.4 tUSD to 0xbe01/)
+  // One letter's case changed from the checksummed form: the checksum no longer matches.
+  await type(page, '#payee', '0xBe01f582229D381d6B9aADe5eC4a0df64715EeBD')
+  assert.match(await text(page, '#payeeCheck'), /checksum in this address does not match/)
+  await type(page, '#payee', '0xe7890Ed408b73A34518b813704dAccB866eC122f')
+  assert.match(await text(page, '#payeeCheck'), /EIP-55 checksum ok\. Reimbursement will go to 0xe789/)
+  assert.deepEqual(page.errors, [])
+})
