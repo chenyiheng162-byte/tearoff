@@ -890,7 +890,10 @@ async function main() {
   $('practice').onclick = startPractice
   $('flip').onclick = () => {
     const v = $('receipt').value.trim()
-    if (v) $('receipt').value = v.slice(0, -1) + (v.endsWith('0') ? '1' : '0')
+    // Only a whole receipt has a key to change. With trailing junk in the box, flipping the junk would
+    // leave the key untouched and the demonstration would prove nothing; openReceipt says what is wrong.
+    try { decodeReceipt(v) } catch { return openReceipt() }
+    $('receipt').value = v.slice(0, -1) + (v.endsWith('0') ? '1' : '0')
     openReceipt()
   }
   const example = await json('example.json')
