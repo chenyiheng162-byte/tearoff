@@ -62,6 +62,7 @@ async function open() {
   await page.waitForSelector('body[data-ready]')
   return page
 }
+const fill = (page, id, value) => page.$eval(`#${id}`, (box, v) => { box.value = v; box.dispatchEvent(new Event('input', { bubbles: true })) }, value)
 const state = (page) => page.evaluate(() => ({
   pay: document.getElementById('pay').disabled ? 'off' : document.getElementById('pay').textContent,
   checks: document.querySelectorAll('#checks li').length,
@@ -110,4 +111,32 @@ test('a slow first check does not overwrite a later one', async () => {
   assert.equal(now.pay, 'off')
   assert.match(now.text, /Receipt rejected/)
   assert.equal(now.seen, false)
+})
+
+const tearOff = async (page) => {
+  await fill(page, 'txid', read('../web/example.json').txid)
+  await fill(page, 'ufvk', read('../web/example.json').ufvk)
+  await page.click('#tear')
+}
+const made = (page) => page.evaluate(() => document.getElementById('receipts').textContent)
+
+test('changing the transaction id or the key takes the receipts made from the old one off the screen', async () => {
+  for (const id of ['txid', 'ufvk']) {
+    const page = await open()
+    await tearOff(page)
+    await page.waitForSelector('#hand', { timeout: 30000 })
+    await fill(page, id, 'something else')
+    assert.equal(await made(page), '', `after editing #${id}`)
+    assert.deepEqual(page.errors, [])
+  }
+})
+
+test('receipts that arrive after the transaction id changed are dropped', async () => {
+  const page = await open()
+  page.hold = true
+  await tearOff(page)
+  await held(page)
+  await fill(page, 'txid', 'another one')
+  await release(page)
+  assert.equal(await made(page), '')
 })

@@ -135,6 +135,7 @@ async function payWithNoir() {
       to: config.merchants[0].address, amount: $('amount').value, memo, fundingSource: 'shielded',
     })
     $('txid').value = txid
+    dropReceipts()
     out.textContent = `Broadcast ${txid}. Next: Tear off with Noir Wallet, below. A block takes about 75 seconds.`
   } catch (e) {
     out.textContent = errorText(e)
@@ -156,16 +157,28 @@ async function payeeFromNoir() {
   }
 }
 
+let receiptsRun = 0
+
+/** Takes receipts made for an earlier transaction id or key off the screen, so they cannot be handed over by mistake. */
+function dropReceipts() {
+  $('receipts').replaceChildren()
+  return ++receiptsRun
+}
+
 /** The viewing key is used for this one derivation and is never stored or sent. */
 async function makeReceipts(ufvkSource) {
   const box = $('receipts')
+  const run = dropReceipts()
+  let used
   try {
     const txid = $('txid').value.trim().toLowerCase()
     if (!/^[0-9a-f]{64}$/.test(txid)) throw new Error('Enter the 64-character Zcash transaction id of your payment.')
-    const ufvk = await ufvkSource()
+    const ufvk = used = await ufvkSource()
+    if (run !== receiptsRun) return
     if (!ufvk) throw new Error('Enter the viewing key of the wallet that paid, or load the example key.')
     box.replaceChildren(el('p', { textContent: 'Fetching the transaction…' }))
     const { raw } = await transaction(txid)
+    if (run !== receiptsRun) return
     const { outputs } = core({ op: 'disclose', tx: raw, ufvk })
     const payments = outputs.filter((o) => !o.change)
     if (!payments.length) {
@@ -183,9 +196,11 @@ async function makeReceipts(ufvkSource) {
       )
     }))
   } catch (e) {
+    if (run !== receiptsRun) return
     box.replaceChildren(el('p', { className: 'bad', textContent: errorText(e) }))
   } finally {
-    $('ufvk').value = ''
+    // A key typed while this ran belongs to the next try and stays in the box.
+    if (run === receiptsRun || $('ufvk').value.trim() === used) $('ufvk').value = ''
   }
 }
 
@@ -835,6 +850,7 @@ async function main() {
   $('noirPayee').onclick = payeeFromNoir
   $('tear').onclick = tearOff
   $('tearNoir').onclick = tearOffWithNoir
+  $('txid').oninput = $('ufvk').oninput = dropReceipts
   $('open').onclick = openReceipt
   $('receipt').oninput = dropReceipt
   $('batchCheck').onclick = checkBatch
@@ -864,6 +880,7 @@ async function main() {
     showEvidence(example)
   }
   $('exampleKey').onclick = () => {
+    dropReceipts()
     $('txid').value = example.txid
     $('ufvk').value = example.ufvk
   }
