@@ -1,6 +1,6 @@
 import {
   createPublicClient, createWalletClient, createTestClient, custom, http, defineChain,
-  formatUnits, parseAbi, BaseError, decodeAbiParameters, parseAbiParameters,
+  fallback, formatUnits, parseAbi, BaseError, decodeAbiParameters, parseAbiParameters,
 } from 'viem'
 import { getNoirWallet } from '@noir-wallet/sdk'
 import { BATCH_LIMIT, markDuplicates, splitReceipts, toCsv, totals } from './batch.js'
@@ -8,6 +8,7 @@ import { loadCore } from './core.js'
 import { getCompactBlock, getTransaction, latestHeight, hexToBytes } from './lightwalletd.js'
 import { BACKSTOP_ABI, STATES, buildProof } from './backstop.js'
 import { crossCheck, nodeBlock } from './onchain.js'
+import { connect, requireGas } from './wallet.js'
 import { checks, claimKey, commitment, decodeReceipt, encodeReceipt, memoFor, quote } from './protocol.js'
 
 const poolAbi = parseAbi([
@@ -43,11 +44,13 @@ function chain() {
     id: 97, name: 'BSC testnet',
     nativeCurrency: { name: 'tBNB', symbol: 'tBNB', decimals: 18 },
     rpcUrls: { default: { http: [deployment.rpc || config.rpc] } },
+    blockExplorers: { default: { name: 'BscScan testnet', url: 'https://testnet.bscscan.com' } },
   })
 }
 /** The practice chain is an object in this tab; the local fork and the public testnet are reached over HTTP. */
 let practice
-const wire = () => (practice ? custom(practice, { retryCount: 0 }) : http())
+/** The public testnet is asked at the page's own node first, then at others, so one dead node does not stop the page. */
+const wire = () => (practice ? custom(practice, { retryCount: 0 }) : deployment.local || deployment.rpc ? http() : fallback([config.rpc, ...(config.rpcFallbacks ?? [])].map((u) => http(u, { timeout: 8000, retryCount: 0 })), { retryCount: 0 }))
 const publicClient = () => createPublicClient({ chain: chain(), transport: wire(), ...(practice && { pollingInterval: 50 }) })
 const place = () => (deployment.practice ? 'practice copy in this tab' : deployment.local ? 'local fork' : 'BSC testnet')
 
@@ -144,6 +147,7 @@ async function payeeFromNoir() {
     if (!evm) throw new Error('This Noir Wallet has no BNB Chain account enabled. Type the address instead.')
     $('noirStatus').textContent = 'Waiting for Noir Wallet: unlock it and answer its window.'
     const [account] = await evm.request({ method: 'eth_requestAccounts' })
+    if (!account) throw new Error('This Noir Wallet gave no BNB Chain account. Type the address instead.')
     $('payee').value = account
     memoPreview()
     $('noirStatus').textContent = 'BNB address taken from Noir Wallet.'
@@ -415,11 +419,8 @@ async function anySigner() {
     return createWalletClient({ chain: chain(), transport: wire(), account })
   }
   const provider = getNoirWallet()?.ethereum ?? window.ethereum
-  if (!provider) throw new Error('Connect any BNB Chain wallet with a little tBNB to send this.')
-  const [account] = await provider.request({ method: 'eth_requestAccounts' })
-  const wallet = createWalletClient({ chain: chain(), transport: custom(provider), account })
-  await wallet.switchChain({ id: 97 })
-  return wallet
+  if (!provider) throw new Error('No BNB Chain wallet found in this browser. Install one (for example Noir Wallet or MetaMask), get a little tBNB from the faucet and press the button again.')
+  return connect(provider, chain())
 }
 
 async function backstopSend(button, functionName, argsOf, signer = anySigner) {
@@ -431,6 +432,7 @@ async function backstopSend(button, functionName, argsOf, signer = anySigner) {
     const pub = publicClient()
     const call = { address: deployment.backstop.address, abi: BACKSTOP_ABI, functionName, args, account: wallet.account }
     await pub.simulateContract(call)
+    if (!deployment.local) await requireGas(pub, wallet.account.address, () => pub.estimateContractGas(call))
     const hash = await wallet.writeContract(call)
     if ((await pub.waitForTransactionReceipt({ hash })).status !== 'success') throw new Error('the transaction reverted')
     // A claim the pool paid in the meantime is closed without a second payout.
@@ -476,14 +478,12 @@ async function treasurerSigner() {
     return createWalletClient({ chain: chain(), transport: wire(), account: deployment.treasurer })
   }
   const provider = getNoirWallet()?.ethereum ?? window.ethereum
-  if (!provider) throw new Error('Connect the treasurer wallet (BSC testnet) to reimburse.')
-  const [account] = await provider.request({ method: 'eth_requestAccounts' })
-  if (account.toLowerCase() !== deployment.treasurer.toLowerCase()) {
-    throw new Error(`Only the pool treasurer ${short(deployment.treasurer)} can reimburse. You can still verify the receipt and the ledger.`)
-  }
-  const wallet = createWalletClient({ chain: chain(), transport: custom(provider), account })
-  await wallet.switchChain({ id: 97 })
-  return wallet
+  if (!provider) throw new Error('Connect the treasurer wallet (BSC testnet) to reimburse. No BNB Chain wallet was found in this browser.')
+  return connect(provider, chain(), (account) => {
+    if (account.toLowerCase() !== deployment.treasurer.toLowerCase()) {
+      throw new Error(`Only the pool treasurer ${short(deployment.treasurer)} can reimburse; this wallet is on ${short(account)}. Switch the wallet to the treasurer account, or just verify the receipt and the ledger.`)
+    }
+  })
 }
 
 /** Everything checked about one receipt, for the single view and for a batch. Throws if the key opens nothing. */
@@ -712,7 +712,9 @@ async function reimburse() {
     if ((await backstopClaim(key)).state === 'paid') throw new Error('the backstop already paid this output')
     const args = [key, result.memo.payee, amount, await commitment(receipt, opened)]
     // Simulate first, so a second claim is refused with a reason and costs nothing.
-    await pub.simulateContract({ address: deployment.pool, abi: poolAbi, functionName: 'reimburse', args, account: wallet.account })
+    const call = { address: deployment.pool, abi: poolAbi, functionName: 'reimburse', args, account: wallet.account }
+    await pub.simulateContract(call)
+    if (!deployment.local) await requireGas(pub, wallet.account.address, () => pub.estimateContractGas(call))
     const hash = await wallet.writeContract({ address: deployment.pool, abi: poolAbi, functionName: 'reimburse', args })
     const rec = await pub.waitForTransactionReceipt({ hash })
     if (rec.status !== 'success') throw new Error('the transaction reverted')

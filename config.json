@@ -1,6 +1,10 @@
 {
   "lightwalletd": "https://zcash-testnet.chainsafe.dev",
   "rpc": "https://bsc-testnet-rpc.publicnode.com",
+  "rpcFallbacks": [
+    "https://data-seed-prebsc-1-s1.bnbchain.org:8545",
+    "https://bsc-testnet.drpc.org"
+  ],
   "fullNode": "https://zcash-testnet.gateway.tatum.io",
   "minConfirmations": 10,
   "merchants": [
