@@ -52,6 +52,9 @@ async function open({ backstop = false } = {}) {
     const url = req.url()
     const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }
     const json = (body, status = 200) => req.respond({ status, headers, contentType: 'application/json', body: JSON.stringify(body) })
+    if (page.holdPractice && url.endsWith('/practice.json')) {
+      return void page.held.push(() => req.respond({ status: 404, headers, body: 'not found' }))
+    }
     if (backstop && url.endsWith('/deployment.testnet.json')) {
       return void json({ ...deployment, backstop: { address: BACKSTOP, objectionPeriod: 604800 } })
     }
@@ -168,6 +171,8 @@ test('the tour locks the other buttons and inputs until it is done', async () =>
   page.held.splice(0).forEach((f) => f())
   await page.waitForSelector('#steps[data-done]', { timeout: 30000 })
   assert.match(await text(page, '#steps'), /Treasurer: that receipt opens 0\.01 TAZ/)
+  assert.match(await text(page, '#steps'), /not reimbursed yet; the Reimburse button under step 2 is live/)
+  assert.doesNotMatch(await text(page, '#steps'), /Stopped:/)
   const free = await page.evaluate(() => ['example', 'flip', 'open', 'batchCheck', 'contractCheck',
     'practice', 'tear', 'receipt', 'payee'].map((id) => document.getElementById(id).disabled))
   assert.deepEqual(free, Array(9).fill(false))
@@ -225,5 +230,25 @@ test('the ledger says when only the most recent five are listed', async () => {
   await page.waitForSelector('body[data-ready]')
   await waitText(page, '#ledgerHead', /7 reimbursement.*most recent 5 are listed below/)
   assert.equal(await page.$$eval('#ledger li', (rows) => rows.length), 5)
+  assert.deepEqual(page.errors, [])
+})
+
+test('starting the practice copy locks the other controls until it settles', async () => {
+  const page = await open()
+  page.holdPractice = true
+  await page.click('#practice')
+  for (let i = 0; !page.held.length; i++) {
+    assert.ok(i < 200, 'the practice copy never asked for its setup')
+    await new Promise((r) => setTimeout(r, 50))
+  }
+  const locked = await page.evaluate(() => ['tour', 'example', 'flip', 'open', 'receipt', 'tear']
+    .map((id) => document.getElementById(id).disabled))
+  assert.deepEqual(locked, Array(6).fill(true))
+  page.holdPractice = false
+  page.held.splice(0).forEach((f) => f())
+  await waitText(page, '#practiceStatus', /Could not start/)
+  const free = await page.evaluate(() => ['tour', 'example', 'flip', 'open', 'receipt', 'tear']
+    .map((id) => document.getElementById(id).disabled))
+  assert.deepEqual(free, Array(6).fill(false))
   assert.deepEqual(page.errors, [])
 })
