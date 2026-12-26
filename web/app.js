@@ -110,6 +110,34 @@ async function onChain(receipt, tx) {
   }
 }
 
+// ---------- one long flow at a time ----------
+
+const BUSY_IDS = ['tour', 'practice', 'example', 'exampleKey', 'flip', 'open', 'pay', 'batchCheck', 'batchExample',
+  'contractCheck', 'openClaim', 'backstopPay', 'objectSend', 'noir', 'noirPayee', 'tear', 'tearNoir',
+  'receipt', 'batch', 'payee', 'amount', 'txid', 'ufvk', 'backstopReason']
+let busyCount = 0, busySaved
+function setBusy(on) {
+  if (on) {
+    if (busyCount++ > 0) return
+    busySaved = new Map(BUSY_IDS.map((id) => [id, $(id).disabled]))
+    for (const id of BUSY_IDS) $(id).disabled = true
+    return
+  }
+  if (--busyCount > 0) return
+  for (const id of BUSY_IDS) $(id).disabled = busySaved.get(id)
+  // These four follow the state the flow left behind, not the state it found.
+  $('pay').disabled = !(current && !current.paid && current.rows?.every((r) => r.ok) && current.claim?.state !== 'paid')
+  $('openClaim').disabled = $('backstopOpen').hidden
+  $('backstopPay').disabled = $('backstopPay').hidden
+  $('objectSend').disabled = $('backstopObject').hidden
+}
+async function withBusy(run) {
+  setBusy(true)
+  try { return await run() } finally { setBusy(false) }
+}
+/** For buttons created while a flow runs (hand it over, try again, start over): they wait like the rest. */
+const guarded = (fn) => (...args) => (busyCount ? undefined : fn(...args))
+
 // ---------- 1. payer ----------
 
 function memoPreview() {
@@ -177,6 +205,7 @@ function dropReceipts() {
 }
 
 /** The viewing key is used for this one derivation and is never stored or sent. */
+let tearRun = 0
 async function makeReceipts(ufvkSource) {
   const box = $('receipts')
   const run = dropReceipts()
@@ -203,7 +232,7 @@ async function makeReceipts(ufvkSource) {
         el('div', { textContent: `memo: ${o.memo || '(none)'}` }),
         el('textarea', { readOnly: true, rows: 3, value: receipt, id: 'receiptOut' }),
         el('button', { id: 'copyLink', textContent: 'Copy link', onclick: (e) => copyText(e.target, link) }),
-        el('button', { id: 'hand', textContent: 'Hand it to the treasurer', onclick: () => { $('receipt').value = receipt; openReceipt() } }),
+        el('button', { id: 'hand', textContent: 'Hand it to the treasurer', onclick: guarded(() => { $('receipt').value = receipt; openReceipt() }) }),
       )
     }))
   } catch (e) {
@@ -282,11 +311,11 @@ function showHandCheck(receipt, facts) {
 
 /** The button that asks for the same money again, and the place for the answer. */
 const secondClaim = () => [
-  el('button', { id: 'again', className: 'ghost small', textContent: 'Try to claim it again (dry run)', onclick: async () => {
+  el('button', { id: 'again', className: 'ghost small', textContent: 'Try to claim it again (dry run)', onclick: guarded(async () => {
     const out = $('againResult')
     out.textContent = 'Asking the pool…'
     try { out.textContent = `Second claim: ${await trySecondClaim(current)}` } catch (e) { out.textContent = errorText(e) }
-  } }),
+  }) }),
   el('p', { id: 'againResult', className: 'fine', textContent: 'Simulated with eth_call from the treasurer address. Nothing is signed or sent.' }),
 ]
 
@@ -424,7 +453,7 @@ async function showClaim() {
   if (current !== item) return
   current.claim = claim
   // The practice copy has one payment: when its story is over, offer a new one for the ending not seen yet.
-  const again = () => { if (deployment.practice) box.append(' ', el('button', { id: 'practiceAgain', className: 'ghost small', textContent: 'Start over with a fresh copy', onclick: startPractice })) }
+  const again = () => { if (deployment.practice) box.append(' ', el('button', { id: 'practiceAgain', className: 'ghost small', textContent: 'Start over with a fresh copy', onclick: guarded(startPractice) })) }
   if (current.paid && claim.state !== 'waiting') box.textContent = 'The treasurer already reimbursed this payment, so no claim can be opened for it.'
   else if (claim.state === 'none') {
     box.textContent = 'No claim is open for this payment.'
@@ -714,11 +743,10 @@ async function checkBatch() {
 }
 
 /** The whole flow on the published example, step by step, with each result checked before it is shown. */
-async function tour(example) {
+const tour = (example) => withBusy(() => tourRun(example))
+async function tourRun(example) {
   const list = $('steps')
   const step = (text) => list.append(el('li', { textContent: text }))
-  const button = $('tour')
-  button.disabled = $('practice').disabled = true // starting the practice copy halfway would change the chain under the replay
   delete list.dataset.done
   list.replaceChildren()
   try {
@@ -762,7 +790,6 @@ async function tour(example) {
   } catch (e) {
     list.append(el('li', { className: 'bad', textContent: `Stopped: ${errorText(e)}` }))
   } finally {
-    button.disabled = $('practice').disabled = false
     list.dataset.done = '1'
   }
 }
@@ -886,9 +913,9 @@ function showDeployment() {
 }
 
 /** Swaps the public testnet for a private copy where the example payment is still unpaid and the visitor may press every button. */
-async function startPractice() {
+const startPractice = () => withBusy(startPracticeRun)
+async function startPracticeRun() {
   const say = (text) => { $('practiceStatus').textContent = text }
-  $('practice').disabled = $('tour').disabled = true
   try {
     say('Starting a private chain in this tab and creating the contracts on it…')
     // Loaded on demand: most visitors never need the EVM. Kept out of bundle.js by scripts/build.mjs.
@@ -913,8 +940,6 @@ async function startPractice() {
     $('receipt').scrollIntoView({ behavior: 'smooth', block: 'start' })
   } catch (e) {
     say(`Could not start: ${errorText(e)}`)
-  } finally {
-    $('practice').disabled = $('tour').disabled = false
   }
 }
 
