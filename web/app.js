@@ -1,6 +1,6 @@
 import {
   createPublicClient, createWalletClient, createTestClient, custom, http, defineChain,
-  fallback, formatUnits, parseAbi, BaseError, decodeAbiParameters, parseAbiParameters,
+  fallback, formatUnits, parseUnits, parseAbi, BaseError, decodeAbiParameters, parseAbiParameters, getAddress, isAddress,
 } from 'viem'
 import { getNoirWallet } from '@noir-wallet/sdk'
 import { BATCH_LIMIT, markDuplicates, splitReceipts, toCsv, totals } from './batch.js'
@@ -140,10 +140,39 @@ const guarded = (fn) => (...args) => (busyCount ? undefined : fn(...args))
 
 // ---------- 1. payer ----------
 
+/** EIP-55: mixed case carries a checksum, one case carries none. A warning, never a block: the address is the contributor's to judge. */
+function payeeState(payee) {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(payee)) return { ok: false, why: payee ? 'That is not a BNB Chain address yet: 0x plus 40 hex characters.' : '' }
+  const hex = payee.slice(2)
+  if (hex === hex.toLowerCase() || hex === hex.toUpperCase()) {
+    return { ok: true, why: `Warning: no EIP-55 checksum (all ${hex === hex.toLowerCase() ? 'lower' : 'upper'} case), so a typo cannot be caught. Compare every character with your wallet before paying. With its checksum this address is ${getAddress(payee)}.` }
+  }
+  if (!isAddress(payee, { strict: true })) {
+    return { ok: true, why: `Warning: the EIP-55 checksum in this address does not match, so a character may be wrong. Copy it from your wallet again before paying; with a matching checksum it would be ${getAddress(payee)}.` }
+  }
+  return { ok: true, why: 'EIP-55 checksum ok.' }
+}
+
 function memoPreview() {
   const payee = $('payee').value.trim()
-  $('memo').textContent = /^0x[0-9a-fA-F]{40}$/.test(payee) && deployment
-    ? memoFor(deployment.pool, payee) : 'enter your BNB Chain address'
+  const state = payeeState(payee)
+  $('memo').textContent = state.ok && deployment ? memoFor(deployment.pool, payee) : 'enter your BNB Chain address'
+  $('payeeCheck').textContent = state.ok
+    ? `${state.why} Reimbursement will go to ${payee}.`
+    : state.why || 'The reimbursement will go to the address you enter here. Check it before paying: a shielded payment cannot be taken back.'
+  // What this payment should come back as, at the pool's own rate and cap, before any money moves.
+  if (!deployment) { $('expected').textContent = ''; return }
+  let zatoshi
+  try { zatoshi = parseUnits($('amount').value.trim() || '0', 8) } catch { zatoshi = undefined }
+  if (zatoshi === undefined || zatoshi <= 0n) {
+    $('expected').textContent = 'Enter the amount in TAZ to see what it should be reimbursed as.'
+    return
+  }
+  const amount = quote(zatoshi, deployment.tokensPerZec)
+  const cap = BigInt(deployment.maxPerClaim)
+  $('expected').textContent = amount > cap
+    ? `Warning: ${$('amount').value.trim()} TAZ at this rate is ${formatUnits(amount, 6)} tUSD, over the pool cap of ${formatUnits(cap, 6)} tUSD per claim. Paying that much cannot be reimbursed in full.`
+    : `Paying ${$('amount').value.trim()} TAZ should be reimbursed as ${formatUnits(amount, 6)} tUSD${state.ok ? ` to ${payee}` : ''}.`
 }
 
 function noirWallet() {
@@ -167,8 +196,10 @@ async function payWithNoir() {
   try {
     const wallet = noirWallet()
     const memo = $('memo').textContent
-    if (!memo.startsWith('tearoff1:')) throw new Error('Enter your BNB Chain address first.')
-    out.textContent = 'Waiting for Noir Wallet: unlock it and answer its window.'
+    const payee = $('payee').value.trim()
+    const state = payeeState(payee)
+    if (!memo.startsWith('tearoff1:') || !state.ok) throw new Error('Enter your BNB Chain address first.')
+    out.textContent = `Paying ${$('amount').value} TAZ to ${config.merchants[0].label}. The memo names payee ${payee}, so the reimbursement will go to that address. ${state.why} Waiting for Noir Wallet: unlock it and answer its window.`
     await noirTestnet(wallet)
     const txid = await wallet.zcash.sendTransaction({
       to: config.merchants[0].address, amount: $('amount').value, memo, fundingSource: 'shielded',
@@ -892,6 +923,9 @@ function showDeployment() {
     : deployment.local ? 'BNB side: LOCAL FORK of BSC testnet (not the public chain). Zcash side: public testnet.'
     : 'BNB side: BSC testnet. Zcash side: public testnet.'
   $('poolAddr').textContent = deployment?.pool ?? 'not deployed'
+  $('rate').textContent = deployment
+    ? `Fixed demo rate: ${formatUnits(BigInt(deployment.tokensPerZec), 6)} tUSD per ZEC. Pool cap: ${formatUnits(BigInt(deployment.maxPerClaim), 6)} tUSD per claim, so at most ${formatUnits(BigInt(deployment.maxPerClaim) * 100_000_000n / BigInt(deployment.tokensPerZec), 8)} TAZ per payment can be reimbursed.`
+    : 'No pool is deployed for this page, so there is no rate or cap to show.'
   $('practiceBox').hidden = !deployment || Boolean(deployment.local && !deployment.practice)
   if (deployment?.practice) {
     $('practice').textContent = 'Start over with a fresh copy'
@@ -949,7 +983,9 @@ async function main() {
   core = await loadCore('tearoff.wasm')
   showDeployment()
   $('merchant').textContent = config.merchants[0]?.address ?? ''
+  $('merchantName').textContent = config.merchants[0]?.label ?? ''
   $('payee').oninput = memoPreview
+  $('amount').oninput = memoPreview
   $('noir').onclick = payWithNoir
   $('noirPayee').onclick = payeeFromNoir
   $('tear').onclick = tearOff
