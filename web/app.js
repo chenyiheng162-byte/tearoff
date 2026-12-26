@@ -557,7 +557,12 @@ async function backstopSend(button, functionName, argsOf, signer = anySigner) {
     await Promise.all([openReceipt(), showLedger()])
   } catch (e) {
     if (sent) backstopSay(...unconfirmed(sent, e))
-    else {
+    // The receipt that was pressed for has left the box: what is in it now is not opened on the visitor's behalf.
+    else if (pressedFor && $('receipt').value.trim() !== pressedFor) {
+      backstopSay(el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
+      button.disabled = false // hidden until a receipt is opened again
+      return
+    } else {
       // The state may have moved under this button (someone else paid, objected, or opened the claim).
       // Re-read it first; only a button the refreshed state still offers may be pressed again.
       let refreshed = true
