@@ -58,6 +58,7 @@ async function open({ backstop } = {}) {
     }
     if ([config.rpc, ...config.rpcFallbacks].some((u) => url.startsWith(u))) {
       const { id, method } = JSON.parse(req.postData())
+      if (page.noReceipt && method === 'eth_getTransactionReceipt') return void json({ jsonrpc: '2.0', id, error: { code: -32000, message: 'the node is down' } })
       const answer = () => json({ jsonrpc: '2.0', id, result: method === 'eth_chainId' ? '0x61' : `0x${'0'.repeat(backstop ? 256 : 64)}` })
       return void (page.holdRpc && method === 'eth_call' ? page.held.push(answer) : answer())
     }
@@ -186,4 +187,31 @@ test('a contract check that fails after the receipt changed says nothing about t
   await release(page)
   await page.waitForFunction(() => !document.getElementById('contractCheck').disabled, { timeout: 30000 })
   assert.doesNotMatch(await page.evaluate(() => document.body.textContent), /Not accepted/)
+})
+
+test('a payment that was sent but cannot be confirmed is not called refused', async () => {
+  const page = await open()
+  const { treasurer } = read('../web/deployment.testnet.json')
+  await page.evaluate((account) => {
+    window.ethereum = {
+      request: ({ method }) => {
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return Promise.resolve([account])
+        if (method === 'eth_chainId') return Promise.resolve('0x61')
+        if (method === 'wallet_switchEthereumChain') return Promise.resolve(null)
+        if (method === 'eth_sendTransaction') return Promise.resolve(`0x${'ab'.repeat(32)}`)
+        return Promise.reject(new Error(`not answered here: ${method}`))
+      },
+    }
+  }, treasurer)
+  await type(page, fx.receipt)
+  await page.click('#open')
+  await ready(page)
+  page.noReceipt = true
+  await page.click('#pay')
+  await page.waitForFunction(() => /could not confirm|Refused/.test(document.getElementById('payResult').textContent), { timeout: 60000 })
+  const said = await page.$eval('#payResult', (n) => n.textContent)
+  assert.match(said, /Sent, but this page could not confirm/)
+  assert.doesNotMatch(said, /Refused/)
+  assert.ok(said.includes(`0x${'ab'.repeat(32)}`))
+  assert.equal((await state(page)).pay, 'off')
 })
