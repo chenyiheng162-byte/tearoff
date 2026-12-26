@@ -17,6 +17,10 @@ const deployment = read('../web/deployment.testnet.json')
 const BACKSTOP = '0x1111111111111111111111111111111111111111'
 const CLAIMED = toFunctionSelector('claimed(bytes32)')
 const CLAIMS = toFunctionSelector('claims(bytes32)')
+const RECORD_COUNT = toFunctionSelector('recordCount()')
+const RECORDS = toFunctionSelector('records(uint256)')
+const ATTESTATION = toFunctionSelector('getAttestation(bytes32)')
+const BALANCE = toFunctionSelector('balanceOf(address)')
 const word = (v) => BigInt(v).toString(16).padStart(64, '0')
 
 const varint = (n) => { const out = []; for (; n > 127; n = Math.floor(n / 128)) out.push((n % 128) | 128); return [...out, n] }
@@ -54,11 +58,13 @@ async function open({ backstop = false } = {}) {
     if (url.startsWith(web.url)) return void req.continue()
     if (req.method() === 'OPTIONS') return void req.respond({ status: 204, headers })
     if (url.startsWith(config.lightwalletd)) {
+      if (page.failLightwalletd) return void req.abort()
       const method = url.split('/').at(-1)
       const answer = () => req.respond({ status: 200, headers, contentType: 'application/grpc-web+proto', body: frame(lightwalletd[method]) })
       return void (page.hold && method === 'GetTransaction' ? page.held.push(answer) : answer())
     }
     if (url.startsWith(config.fullNode)) {
+      if (page.failFullNode) return void req.abort()
       const { method } = JSON.parse(req.postData())
       const { hash, confirmations, txids, header } = saved.node
       return void json({ result: method === 'getblock' ? { hash, confirmations, tx: txids } : header })
@@ -71,7 +77,13 @@ async function open({ backstop = false } = {}) {
       else if (method === 'eth_getBlockByNumber') result = { number: '0x1', timestamp: '0x1', hash: `0x${word(1)}`, parentHash: `0x${word(0)}`, transactions: [] }
       else if (method === 'eth_call') {
         const { to, data } = params[0]
-        if (data.startsWith(CLAIMED)) result = page.claimed
+        if (data.startsWith(RECORD_COUNT)) result = `0x${word(page.ledgerCount ?? 0)}`
+        else if (data.startsWith(RECORDS)) result = `0x${word(BigInt(`0x${data.slice(10)}`) + 1n)}`
+        else if (data.startsWith(ATTESTATION)) {
+          const inner = [word(1), word(0xbe01n), word(400000), word(2)].join('')
+          result = `0x${[word(32), word(1), word(2), word(1700000000), word(0), word(0), word(0), word(0xbe01n), word(0xbe01n), word(0), word(320), word(128)].join('')}${inner}`
+        } else if (data.startsWith(BALANCE)) result = `0x${word(500000000)}`
+        else if (data.startsWith(CLAIMED)) result = page.claimed
         else if (to?.toLowerCase() === BACKSTOP && data.startsWith(CLAIMS)) {
           // (payee, payableAt, state, amount)
           result = `0x${word(0xbe01n)}${word(4102444800)}${word(page.claimState)}${word(400000)}`
@@ -181,5 +193,37 @@ test('step 1 names the merchant, the rate, the cap and the expected reimbursemen
   assert.match(await text(page, '#payeeCheck'), /checksum in this address does not match/)
   await type(page, '#payee', '0xe7890Ed408b73A34518b813704dAccB866eC122f')
   assert.match(await text(page, '#payeeCheck'), /EIP-55 checksum ok\. Reimbursement will go to 0xe789/)
+  assert.deepEqual(page.errors, [])
+})
+
+test('a dead lightwalletd is named as a server problem, not a rejected receipt', async () => {
+  const page = await open()
+  page.failLightwalletd = true
+  await type(page, '#receipt', fx.receipt)
+  await page.click('#open')
+  await waitText(page, '#checks', /Could not check just now/)
+  assert.match(await text(page, '#checks'), /lightwalletd.*could not be reached.*wait a minute/)
+  assert.deepEqual(page.errors, [])
+})
+
+test('the tour says not cross-checked when the full node is silent, instead of stopping', async () => {
+  const page = await open()
+  page.failFullNode = true
+  await page.click('#tour')
+  await page.waitForSelector('#steps[data-done]', { timeout: 30000 })
+  const steps = await text(page, '#steps')
+  assert.match(steps, /not cross-checked/)
+  assert.match(steps, /could not be checked just now, because a server did not answer/)
+  assert.doesNotMatch(steps, /Stopped:/)
+  assert.deepEqual(page.errors, [])
+})
+
+test('the ledger says when only the most recent five are listed', async () => {
+  const page = await open()
+  page.ledgerCount = 7
+  await page.reload()
+  await page.waitForSelector('body[data-ready]')
+  await waitText(page, '#ledgerHead', /7 reimbursement.*most recent 5 are listed below/)
+  assert.equal(await page.$$eval('#ledger li', (rows) => rows.length), 5)
   assert.deepEqual(page.errors, [])
 })

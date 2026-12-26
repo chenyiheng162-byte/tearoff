@@ -310,14 +310,14 @@ async function showLedger() {
     const funds = await publicClient().readContract({ address: deployment.token, abi: tokenAbi, functionName: 'balanceOf', args: [deployment.pool] })
     const { backstop } = deployment
     const kept = backstop && await publicClient().readContract({ address: deployment.token, abi: tokenAbi, functionName: 'balanceOf', args: [backstop.address] })
-    $('ledgerHead').textContent = `${count} reimbursement(s) on record. ${formatUnits(funds, 6)} tUSD left in the pool.` +
+    $('ledgerHead').textContent = `${count} reimbursement(s) on record${count > 5 ? '; the most recent 5 are listed below' : ''}. ${formatUnits(funds, 6)} tUSD left in the pool.` +
       (backstop ? ` The backstop pays from its own fund and leaves no record here: ${formatUnits(kept, 6)} tUSD left in it.` : '')
     list.replaceChildren(...last.map((r) => el('li', {},
       el('b', { textContent: `${formatUnits(r.amount, 6)} tUSD to ${short(r.payee)}` }),
       el('span', { textContent: `${new Date(r.time * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC, BAS record ${short(r.uid)}` }))))
     $('ledgerBox').hidden = false
   } catch (e) {
-    $('ledgerHead').textContent = `Ledger not reachable: ${errorText(e)}`
+    $('ledgerHead').textContent = `Ledger not reachable: the BNB Chain RPC (the BSC testnet node this page asks) did not answer (${errorText(e)}). Wait a minute, or try another network connection, then reload.`
     $('ledgerBox').hidden = false
   }
 }
@@ -458,7 +458,10 @@ async function runContractCheck() {
   } catch (e) {
     // A refusal of the last receipt is not said about the one now in the box.
     if (item && current !== item) return backstopSay()
-    backstopSay(el('p', { className: 'bad', textContent: `Not accepted: ${errorText(e)}` }))
+    const unreachable = /fetch|HTTP|RPC|timed out|timeout|lightwalletd|full node/i.test(errorText(e))
+    backstopSay(el('p', { className: 'bad', textContent: unreachable
+      ? `The contract could not be asked just now: ${errorText(e)} Wait a minute and try again; this says nothing about the payment.`
+      : `Not accepted: ${errorText(e)}` }))
   } finally {
     $('contractCheck').disabled = false
   }
@@ -471,7 +474,7 @@ async function showBackstop() {
     await showClaim()
   } catch (e) {
     // The receipt itself is fine; only this part could not be read.
-    $('backstopState').textContent = `The backstop could not be read just now: ${errorText(e)}`
+    $('backstopState').textContent = `The backstop could not be read just now: the BNB Chain RPC did not answer (${errorText(e)}). Wait a minute and open the receipt again.`
   }
 }
 
@@ -625,7 +628,7 @@ async function inspect(receipt, tx) {
       if (BigInt(uid) > 0n) paid = uid
       rows.push({ ok: amount > 0n && amount <= BigInt(deployment.maxPerClaim), label: 'Within the pool cap on BNB Chain', detail: `${formatUnits(amount, 6)} tUSD, cap ${formatUnits(BigInt(deployment.maxPerClaim), 6)}` })
     } catch (e) {
-      poolError = `not reachable: ${errorText(e)}`
+      poolError = `BNB Chain RPC not reachable (${errorText(e)}). Wait a minute, or try another network connection, then open the receipt again.`
       rows.push({ ok: false, label: 'Pool on BNB Chain', detail: poolError })
     }
   }
@@ -660,7 +663,7 @@ async function openReceipt() {
     list.replaceChildren(el('li', { textContent: 'Fetching the transaction…' }))
     const tx = await transaction(receipt.txid)
     if (run !== openRun) return
-    const { opened, result, rows, amount, paid, chain: facts } = await inspect(receipt, tx)
+    const { opened, result, rows, amount, paid, poolError, chain: facts } = await inspect(receipt, tx)
     if (run !== openRun) return
 
     list.replaceChildren(...rows.map((r) =>
@@ -670,7 +673,7 @@ async function openReceipt() {
     $('seenMemo').textContent = opened.memo || '(none)'
     $('seen').hidden = false
     showHandCheck(receipt, facts)
-    current = { receipt, opened, result, amount, raw: tx.raw, paid, rows, facts }
+    current = { receipt, opened, result, amount, raw: tx.raw, paid, rows, facts, poolError }
     if (paid) {
       $('pay').textContent = 'Already reimbursed'
       await showRecord(paid, receipt, opened, facts)
@@ -684,7 +687,10 @@ async function openReceipt() {
     await showBackstop()
   } catch (e) {
     if (run !== openRun) return
-    list.replaceChildren(el('li', { className: 'bad' }, el('b', { textContent: 'Receipt rejected' }), el('span', { textContent: errorText(e) })))
+    const unreachable = /lightwalletd|full node|RPC|fetch/i.test(errorText(e))
+    list.replaceChildren(el('li', { className: 'bad' },
+      el('b', { textContent: unreachable ? 'Could not check just now' : 'Receipt rejected' }),
+      el('span', { textContent: errorText(e) })))
   }
 }
 
@@ -710,7 +716,7 @@ async function batchRow({ line, text }, fetched) {
       zatoshi: opened.zatoshi, amount_taz: zec(opened.zatoshi),
       tusd: amount, amount_tusd: amount === undefined ? '' : formatUnits(amount, 6),
     })
-    if (poolError) return { ...row, status: 'unchecked', reason: `pool ${poolError}` }
+    if (poolError) return { ...row, status: 'unchecked', reason: poolError }
     const failed = rows.filter((r) => !r.ok && !r.na)
     if (failed.length && failed.every((r) => r.unavailable)) return { ...row, status: 'unchecked', reason: failed.map((r) => r.detail).join('; ') }
     if (failed.length) return { ...row, status: 'rejected', reason: failed.map((r) => `${r.label}: ${r.detail}`).join('; ') }
@@ -788,7 +794,8 @@ async function tourRun(example) {
 
     $('receipt').value = example.receipt
     await openReceipt()
-    if (!current?.result.ok) throw new Error('a treasurer check failed; see the list under step 2')
+    if (!current) throw new Error('the payment could not be fetched just now (see step 2); wait a minute and replay. That says nothing about the payment itself.')
+    if (!current.result.ok) throw new Error('a treasurer check failed; see the list under step 2')
     const { opened, result, paid, raw, receipt, rows, facts } = current
     const second = rows.filter((r) => ['node', 'header', 'work', 'depth', 'output', 'onchain'].includes(r.id))
     if (second.some((r) => !r.ok && !r.unavailable)) throw new Error('the chain check failed; see the list under step 2')
@@ -799,11 +806,14 @@ async function tourRun(example) {
       ? `Zcash: a full node run by someone else has this payment in block ${facts.height}, ${facts.confirmations} blocks deep. This browser checked that block's proof of work itself, and that the output the receipt opens is in it.`
       : 'Zcash: the second source could not be asked just now (rate limit or network), so this run is not cross-checked.')
 
+    const unavailable = rows.some((r) => r.unavailable) || Boolean(current.poolError)
     if (!deployment) step('BNB Chain: no pool is deployed for this page, so there is nothing to compare.')
     else if (paid && $('recordMatch')?.textContent.startsWith('yes')) {
       step(`BNB Chain: ${place()} already reimbursed this output once, and the BNB Attestation Service record matches the receipt.`)
       step(`Second claim, simulated from the treasurer address (nothing sent): ${await trySecondClaim(current)}`)
-    } else if (!$('pay').disabled) step('BNB Chain: not reimbursed yet; the Reimburse button under step 2 is live.')
+    } else if (paid) step('BNB Chain: this output was already reimbursed, but the BNB Attestation Service record could not be matched against the receipt just now (the BNB Chain RPC did not answer in full). Wait a minute and replay.')
+    else if (!$('pay').disabled) step('BNB Chain: not reimbursed yet; the Reimburse button under step 2 is live.')
+    else if (unavailable) step('BNB Chain: whether this output was reimbursed could not be checked just now, because a server did not answer. That is not a failed check of the payment; wait a minute and replay.')
     else throw new Error('the BNB Chain record could not be checked; see step 2')
 
     if (deployment && facts.height) {
