@@ -28,6 +28,16 @@ const el = (tag, props = {}, ...kids) => {
   n.append(...kids)
   return n
 }
+async function copyText(button, text) {
+  try {
+    await navigator.clipboard.writeText(text)
+    button.textContent = 'Copied'
+  } catch {
+    // No clipboard (plain http on a LAN) or it was refused: show the text so it can still be copied by hand.
+    button.textContent = 'Copy failed'
+    window.prompt('Copying failed. Select and copy this:', text)
+  }
+}
 const zec = (zatoshi) => formatUnits(BigInt(zatoshi), 8)
 const short = (s) => `${s.slice(0, 10)}…${s.slice(-8)}`
 const errorText = (e) => (e instanceof BaseError ? e.shortMessage + (e.walk((x) => x.data?.errorName)?.data?.errorName ? ` (${e.walk((x) => x.data?.errorName).data.errorName})` : '') : e.message)
@@ -191,7 +201,7 @@ async function makeReceipts(ufvkSource) {
         el('strong', { textContent: `${zec(o.zatoshi)} TAZ` }),
         el('div', { textContent: `memo: ${o.memo || '(none)'}` }),
         el('textarea', { readOnly: true, rows: 3, value: receipt, id: 'receiptOut' }),
-        el('button', { textContent: 'Copy link', onclick: () => navigator.clipboard.writeText(link) }),
+        el('button', { id: 'copyLink', textContent: 'Copy link', onclick: (e) => copyText(e.target, link) }),
         el('button', { id: 'hand', textContent: 'Hand it to the treasurer', onclick: () => { $('receipt').value = receipt; openReceipt() } }),
       )
     }))
