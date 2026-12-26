@@ -234,3 +234,15 @@ test('Copy link says whether it copied, and offers the link by hand when it coul
   assert.match(offered[0], /#r=/)
   assert.deepEqual(page.errors, [])
 })
+
+test('the link from "Copy link", pasted into the box, opens its receipt; other junk is still refused', async () => {
+  const page = await open()
+  await type(page, `${web.url}/#r=${fx.receipt}`)
+  await page.click('#open')
+  await ready(page)
+  await type(page, `see ${web.url}/#r=${fx.receipt}`)
+  await page.click('#open')
+  await page.waitForFunction(() => /Receipt rejected/.test(document.getElementById('checks').textContent), { timeout: 30000 })
+  assert.equal((await state(page)).pay, 'off')
+  assert.deepEqual(page.errors, [])
+})
