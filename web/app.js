@@ -270,6 +270,7 @@ async function showRecord(uid, receipt, opened, facts = {}) {
   const matches = r.attester.toLowerCase() === deployment.pool.toLowerCase() && r.schema === deployment.schema &&
     r.key === (await claimKey(receipt)) && r.committed === (await commitment(receipt, opened))
   const done = deployment.reimbursement?.claimKey === r.key ? deployment.reimbursement.tx : undefined
+  if (current?.receipt !== receipt) return
   $('payResult').replaceChildren(
     el('p', { className: 'good', textContent: 'Already reimbursed. The pool will not pay this output again.' }),
     el('dl', {},
@@ -359,6 +360,7 @@ async function runContractCheck() {
     backstopSay(el('p', { textContent: 'Handing the Zcash block and transaction to the contract…' }))
     const item = await needReceipt()
     const seen = await contractCheck(item)
+    if (current !== item) return backstopSay()
     backstopSay(el('ul', { className: 'checks', id: 'contractRows' },
       backstopRow('Zcash block accepted by the contract', `${seen.blockHash}: valid Equihash (200, 9) solution, hash within its target`),
       backstopRow('Transaction found in that block', 'id recomputed from its bytes, Merkle path followed to the header'),
@@ -387,8 +389,10 @@ async function showBackstop() {
 async function showClaim() {
   const box = $('backstopState')
   $('backstopOpen').hidden = $('backstopPay').hidden = $('backstopObject').hidden = true
-  if (!current) return box.replaceChildren()
-  const claim = await backstopClaim(await claimKey(current.receipt))
+  const item = current
+  if (!item) return box.replaceChildren()
+  const claim = await backstopClaim(await claimKey(item.receipt))
+  if (current !== item) return
   current.claim = claim
   // The practice copy has one payment: when its story is over, offer a new one for the ending not seen yet.
   const again = () => { if (deployment.practice) box.append(' ', el('button', { id: 'practiceAgain', className: 'ghost small', textContent: 'Start over with a fresh copy', onclick: startPractice })) }
@@ -509,21 +513,36 @@ async function inspect(receipt, tx) {
   return { opened, result, rows, amount, paid, poolError, chain: chainCheck.facts }
 }
 
-async function openReceipt() {
-  const list = $('checks')
+/** Which check the screen is waiting for, and the receipt that step 3's answers on screen are about. */
+let openRun = 0, shownFor = ''
+
+/** Takes what was said about the last receipt off the screen. Returns the number a new check must still hold to show anything. */
+function dropReceipt() {
   current = undefined
   $('pay').disabled = true
   $('pay').textContent = 'Reimburse'
   $('payResult').replaceChildren()
+  $('checks').replaceChildren()
   $('seen').hidden = true
   $('handCheck').hidden = true
-  await showBackstop()
+  $('backstopOpen').hidden = $('backstopPay').hidden = $('backstopObject').hidden = true
+  $('backstopState').replaceChildren()
+  if ($('receipt').value.trim() !== shownFor) backstopSay()
+  return ++openRun
+}
+
+async function openReceipt() {
+  const list = $('checks')
+  const run = dropReceipt()
+  shownFor = $('receipt').value.trim()
   try {
     if (!$('receipt').value.trim()) throw new Error('Paste a receipt first, or press the example button at the top.')
     const receipt = decodeReceipt($('receipt').value)
     list.replaceChildren(el('li', { textContent: 'Fetching the transaction…' }))
     const tx = await transaction(receipt.txid)
+    if (run !== openRun) return
     const { opened, result, rows, amount, paid, chain: facts } = await inspect(receipt, tx)
+    if (run !== openRun) return
 
     list.replaceChildren(...rows.map((r) =>
       el('li', { className: r.ok ? 'ok' : r.na ? 'na' : 'bad' }, el('b', { textContent: r.label }), el('span', { textContent: r.detail }))))
@@ -538,12 +557,14 @@ async function openReceipt() {
       await showRecord(paid, receipt, opened, facts)
     } else if (deployment) {
       const claim = await backstopClaim(await claimKey(receipt))
+      if (run !== openRun) return
       $('pay').disabled = !rows.every((r) => r.ok) || claim.state === 'paid'
       if (claim.state === 'paid') $('pay').textContent = 'Already paid through the backstop'
       else if (amount !== undefined) $('pay').textContent = `Reimburse ${formatUnits(amount, 6)} tUSD`
     }
     await showBackstop()
   } catch (e) {
+    if (run !== openRun) return
     list.replaceChildren(el('li', { className: 'bad' }, el('b', { textContent: 'Receipt rejected' }), el('span', { textContent: errorText(e) })))
   }
 }
@@ -701,7 +722,8 @@ function showEvidence(example) {
 
 async function reimburse() {
   const out = $('payResult')
-  const { receipt, opened, result, amount } = current
+  const item = current
+  const { receipt, opened, result, amount } = item
   $('pay').disabled = true
   try {
     out.replaceChildren(el('p', { textContent: 'Sending…' }))
@@ -715,6 +737,8 @@ async function reimburse() {
     const call = { address: deployment.pool, abi: poolAbi, functionName: 'reimburse', args, account: wallet.account }
     await pub.simulateContract(call)
     if (!deployment.local) await requireGas(pub, wallet.account.address, () => pub.estimateContractGas(call))
+    // Connecting a wallet takes a while; nothing is sent for a receipt that is no longer on screen.
+    if (current !== item) throw new Error('the receipt changed, so nothing was sent')
     const hash = await wallet.writeContract({ address: deployment.pool, abi: poolAbi, functionName: 'reimburse', args })
     const rec = await pub.waitForTransactionReceipt({ hash })
     if (rec.status !== 'success') throw new Error('the transaction reverted')
@@ -722,19 +746,20 @@ async function reimburse() {
       read('claimed', [key]),
       pub.readContract({ address: deployment.token, abi: tokenAbi, functionName: 'balanceOf', args: [result.memo.payee] }),
     ])
-    $('pay').textContent = 'Already reimbursed'
+    item.paid = attestation
+    const still = current === item
+    if (still) $('pay').textContent = 'Already reimbursed'
     batchOutdated()
     out.replaceChildren(
-      el('p', { className: 'good', textContent: 'Reimbursed once.' }),
+      el('p', { className: 'good', textContent: still ? 'Reimbursed once.' : `Reimbursed once: the receipt that was on screen when you pressed Reimburse (txid ${short(receipt.txid)}).` }),
       el('dl', {},
         el('dt', { textContent: deployment.local ? `Transaction (${place()})` : 'Transaction' }), el('dd', {}, explorer('tx', hash)),
         el('dt', { textContent: 'BNB Attestation Service record' }), el('dd', { textContent: attestation }),
         el('dt', { textContent: 'Payee balance' }), el('dd', { textContent: `${formatUnits(balance, 6)} tUSD (valueless demo token)` }),
-      ), ...secondClaim())
-    if (current) current.paid = attestation
+      ), ...(still ? secondClaim() : []))
     await Promise.all([showLedger(), showBackstop()])
   } catch (e) {
-    $('pay').disabled = false
+    if (current === item) $('pay').disabled = false
     out.replaceChildren(el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
   }
 }
@@ -811,6 +836,7 @@ async function main() {
   $('tear').onclick = tearOff
   $('tearNoir').onclick = tearOffWithNoir
   $('open').onclick = openReceipt
+  $('receipt').oninput = dropReceipt
   $('batchCheck').onclick = checkBatch
   $('batch').oninput = clearBatch
   $('pay').onclick = reimburse

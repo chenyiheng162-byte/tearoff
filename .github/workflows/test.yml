@@ -14,6 +14,10 @@ jobs:
       - run: npm ci
       # core, chain checks and on-chain verifier (offline) and pool (forks BSC testnet through a public RPC)
       - run: npm test
+      # The page's Reimburse button against stale receipts. Offline: every outside server is answered from fixtures.
+      - run: npm run test:stale
+        env:
+          CHROME: /usr/bin/google-chrome
 
   # The page in headless Chrome. It asks public Zcash and BSC servers, so it runs on request, not on every push.
   page:

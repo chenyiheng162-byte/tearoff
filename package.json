@@ -12,6 +12,7 @@
     "test": "node --test --test-concurrency=1 test/core.test.mjs test/onchain.test.mjs test/backstop.test.mjs test/pool.test.mjs test/practice.test.mjs test/empty-wallet.test.mjs",
     "test:practice": "node test/practice-page.mjs",
     "test:wallet-page": "node --test --test-concurrency=1 test/empty-wallet-page.mjs",
+    "test:stale": "node --test --test-concurrency=1 test/stale-receipt.mjs",
     "test:ui": "node --test --test-concurrency=1 test/ui.test.mjs",
     "test:noir": "node test/noir-extension.mjs",
     "verify": "node scripts/verify-onchain.mjs",
