@@ -50,14 +50,19 @@ export function meetsTarget(hash, bits) {
 
 /** One JSON-RPC call to the full node. The public gateway allows only a few calls a minute. */
 export async function rpc(url, method, params) {
-  const res = await fetch(url, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15_000),
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-  })
-  if (res.status === 429) throw new Error('the public full node is rate limited (about 5 calls a minute); try again in a minute')
-  if (!res.ok) throw new Error(`full node HTTP ${res.status}`)
+  let res
+  try {
+    res = await fetch(url, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15_000),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    })
+  } catch (e) {
+    throw new Error(`the Zcash full node (the second source) could not be reached (${e.message}). It allows only about 5 calls a minute; wait a minute, or try another network connection.`)
+  }
+  if (res.status === 429) throw new Error('the Zcash full node (the second source) is rate limited (about 5 calls a minute); wait a minute and try again')
+  if (!res.ok) throw new Error(`the Zcash full node (the second source) answered HTTP ${res.status}; wait a minute and try again`)
   const reply = await res.json()
-  if (reply.error) throw new Error(`full node: ${reply.error.message}`)
+  if (reply.error) throw new Error(`the Zcash full node (the second source): ${reply.error.message}`)
   return reply.result
 }
 
@@ -79,7 +84,7 @@ export async function crossCheck({ txid, raw, pool, index, height, compact, node
   const row = (id, ok, label, detail, extra) => rows.push({ id, ok, label, detail, ...extra })
 
   if (!node) {
-    row('node', false, 'Second source: a full node of another operator', `not reachable: ${nodeError}`, { unavailable: true })
+    row('node', false, 'Second source: a full node of another operator', `not cross-checked: ${nodeError}`, { unavailable: true })
   } else {
     const same = node.hash === compact.hash && node.txids.includes(txid)
     facts.blockHash = node.hash
@@ -105,7 +110,7 @@ export async function crossCheck({ txid, raw, pool, index, height, compact, node
         : 'valid Equihash (200, 9) solution, hash within the header target')
 
     row('depth', node.confirmations >= minConfirmations, node.saved ? 'Depth, by lightwalletd alone' : 'Depth on the full node',
-      `${node.confirmations} confirmation(s), ${minConfirmations} required`)
+      `${node.confirmations} confirmation(s), ${minConfirmations} required. A difference of one from the lightwalletd count above is only the two servers seeing the newest block at slightly different moments.`)
   }
 
   const action = compact.txs.find((t) => t.txid === txid)?.[pool]?.[index]
