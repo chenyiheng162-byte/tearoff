@@ -8,6 +8,7 @@ import puppeteer from 'puppeteer-core'
 import { toFunctionSelector } from 'viem'
 import { serve } from '../scripts/serve.mjs'
 import { CHROME } from '../scripts/testnet/session.mjs'
+import { noirMock } from './noir-mock.mjs'
 
 const read = (p) => JSON.parse(readFileSync(new URL(p, import.meta.url)))
 const fx = read('../fixtures/payment.json')
@@ -250,5 +251,44 @@ test('starting the practice copy locks the other controls until it settles', asy
   const free = await page.evaluate(() => ['tour', 'example', 'flip', 'open', 'receipt', 'tear']
     .map((id) => document.getElementById(id).disabled))
   assert.deepEqual(free, Array(6).fill(false))
+  assert.deepEqual(page.errors, [])
+})
+
+test('a payment waiting in the wallet is sent once, with the amount and address the page showed', async () => {
+  const page = await open()
+  await page.evaluate(noirMock, { txid: 'ab'.repeat(32), payee: '0x000000000000000000000000000000000000bEEF' })
+  // Hold the wallet's answer, as a wallet window the payer has not answered yet.
+  await page.evaluate(() => {
+    const { request } = window.noirwallet.zcash
+    window.noirwallet.zcash.request = async (call) => {
+      if (call.method === 'zcash_getAccounts') await new Promise((r) => { window.answer = r })
+      return request(call)
+    }
+  })
+  const payee = '0xe7890Ed408b73A34518b813704dAccB866eC122f'
+  await type(page, '#payee', payee)
+  // An amount the wallet could read differently from the page is never handed to it.
+  for (const bad of ['', '0', '1,5', '-1', '1e-2']) {
+    await type(page, '#amount', bad)
+    await page.click('#noir')
+    await waitText(page, '#noirStatus', /Enter the amount in TAZ first/)
+  }
+  await type(page, '#amount', '0.01')
+  await page.click('#noir')
+  await page.waitForFunction(() => window.answer)
+  assert.deepEqual(await page.evaluate(() => ['amount', 'payee'].map((id) => document.getElementById(id).readOnly)), [true, true])
+  // A second press and the address button change nothing while the first is in the wallet.
+  await page.click('#noir')
+  await page.click('#noirPayee')
+  assert.equal(await page.$eval('#payee', (n) => n.value), payee)
+  // Even a value set behind the lock is not what gets sent.
+  await page.$eval('#amount', (n) => { n.value = '2' })
+  await page.evaluate(() => window.answer())
+  await waitText(page, '#noirStatus', /Broadcast (ab){32}\. Next/)
+  const sent = (await page.evaluate(() => window.noirSent)).flat()
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].amount, '0.01')
+  assert.ok(sent[0].memo.endsWith(payee))
+  assert.deepEqual(await page.evaluate(() => ['amount', 'payee'].map((id) => document.getElementById(id).readOnly)), [false, false])
   assert.deepEqual(page.errors, [])
 })

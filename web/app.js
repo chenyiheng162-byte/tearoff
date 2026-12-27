@@ -191,7 +191,17 @@ async function noirTestnet(wallet) {
   if (account?.shielded?.startsWith('u1')) throw new Error('Noir Wallet is on mainnet. Switch it to Testnet Mode; this demo is testnet only.')
 }
 
+/** The amount as typed, if it is a TAZ amount above zero with at most 8 decimals (a decimal point, not a comma). */
+function tazAmount() {
+  const amount = $('amount').value.trim()
+  return /^(\d+(\.\d{0,8})?|\.\d{1,8})$/.test(amount) && parseUnits(amount, 8) > 0n ? amount : undefined
+}
+
+/** A payment waiting in the wallet. What it was made from stays fixed, and a second press must not send a second one. */
+let paying = false
+
 async function payWithNoir() {
+  if (paying) return
   const out = $('noirStatus')
   try {
     const wallet = noirWallet()
@@ -199,10 +209,14 @@ async function payWithNoir() {
     const payee = $('payee').value.trim()
     const state = payeeState(payee)
     if (!memo.startsWith('tearoff1:') || !state.ok) throw new Error('Enter your BNB Chain address first.')
-    out.textContent = `Paying ${$('amount').value} TAZ to ${config.merchants[0].label}. The memo names payee ${payee}, so the reimbursement will go to that address. ${state.why} Waiting for Noir Wallet: unlock it and answer its window.`
+    const amount = tazAmount()
+    if (!amount) throw new Error('Enter the amount in TAZ first: a number above zero with a decimal point, at most 8 decimals. Nothing was sent.')
+    paying = true
+    $('amount').readOnly = $('payee').readOnly = true
+    out.textContent = `Paying ${amount} TAZ to ${config.merchants[0].label}. The memo names payee ${payee}, so the reimbursement will go to that address. ${state.why} Waiting for Noir Wallet: unlock it and answer its window.`
     await noirTestnet(wallet)
     const txid = await wallet.zcash.sendTransaction({
-      to: config.merchants[0].address, amount: $('amount').value, memo, fundingSource: 'shielded',
+      to: config.merchants[0].address, amount, memo, fundingSource: 'shielded',
     })
     $('txid').value = txid
     dropReceipts()
@@ -210,9 +224,12 @@ async function payWithNoir() {
   } catch (e) {
     out.textContent = errorText(e)
   }
+  paying = false
+  $('amount').readOnly = $('payee').readOnly = false
 }
 
 async function payeeFromNoir() {
+  if (paying) return
   try {
     const evm = noirWallet().ethereum
     if (!evm) throw new Error('This Noir Wallet has no BNB Chain account enabled. Type the address instead.')
