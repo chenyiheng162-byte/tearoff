@@ -43,7 +43,7 @@ const short = (s) => `${s.slice(0, 10)}…${s.slice(-8)}`
 const errorText = (e) => (e instanceof BaseError ? e.shortMessage + (e.walk((x) => x.data?.errorName)?.data?.errorName ? ` (${e.walk((x) => x.data?.errorName).data.errorName})` : '') : e.message)
 const errorName = (e) => e?.walk?.((x) => x.data?.errorName)?.data?.errorName
 
-let config, deployment, core
+let config, deployment, core, example
 
 async function json(url) {
   const res = await fetch(url, { cache: 'no-store' })
@@ -266,7 +266,7 @@ async function makeReceipts(ufvkSource) {
     if (!/^[0-9a-f]{64}$/.test(txid)) throw new Error('Enter the 64-character Zcash transaction id of your payment.')
     const ufvk = used = await ufvkSource()
     if (run !== receiptsRun) return
-    if (!ufvk) throw new Error('Enter the viewing key of the wallet that paid, or load the example key.')
+    if (!ufvk) throw new Error('Enter the viewing key of the wallet that paid.' + (example ? ' You can also load the example key.' : ''))
     box.replaceChildren(el('p', { textContent: 'Fetching the transaction…' }))
     const { raw } = await transaction(txid)
     if (run !== receiptsRun) return
@@ -453,7 +453,7 @@ const backstopRow = (label, detail) => el('li', { className: 'ok' }, el('b', { t
 
 async function needReceipt() {
   if (!current) {
-    if (!$('receipt').value.trim()) $('receipt').value = (await json('example.json')).receipt
+    if (!$('receipt').value.trim() && example) $('receipt').value = example.receipt
     await openReceipt()
   }
   if (!current) throw new Error('This receipt does not open; see step 2.')
@@ -464,6 +464,7 @@ async function runContractCheck() {
   $('contractCheck').disabled = true
   let item
   try {
+    if (!example && !$('receipt').value.trim()) return backstopSay('Paste a receipt in step 2 first.')
     backstopSay(el('p', { textContent: 'Handing the Zcash block and transaction to the contract…' }))
     item = await needReceipt()
     const seen = await contractCheck(item)
@@ -699,7 +700,7 @@ async function openReceipt() {
   const run = dropReceipt()
   shownFor = $('receipt').value.trim()
   try {
-    if (!$('receipt').value.trim()) throw new Error('Paste a receipt first, or press the example button at the top.')
+    if (!$('receipt').value.trim()) throw new Error('Paste a receipt first.' + (example ? ' You can also press the example button at the top.' : ''))
     const receipt = decodeReceipt(unlinked($('receipt').value))
     list.replaceChildren(el('li', { textContent: 'Fetching the transaction…' }))
     const tx = await transaction(receipt.txid)
@@ -826,6 +827,8 @@ const tour = (example) => withBusy(() => tourRun(example))
 async function tourRun(example) {
   const list = $('steps')
   const step = (text) => list.append(el('li', { textContent: text }))
+  const label = $('tour').textContent
+  $('tour').textContent = 'Replaying the testnet payment…'
   delete list.dataset.done
   list.replaceChildren()
   try {
@@ -875,6 +878,7 @@ async function tourRun(example) {
   } catch (e) {
     list.append(el('li', { className: 'bad', textContent: `Stopped: ${errorText(e)}` }))
   } finally {
+    $('tour').textContent = label
     list.dataset.done = '1'
   }
 }
@@ -1017,7 +1021,6 @@ async function startPracticeRun() {
     for (const id of ['backstopOpen', 'backstopPay', 'backstopObject']) $(id).hidden = true
     showDeployment()
     memoPreview()
-    const example = await json('example.json')
     if (example) {
       showEvidence(example)
       $('receipt').value = example.receipt
@@ -1032,9 +1035,14 @@ async function startPracticeRun() {
 }
 
 async function main() {
-  config = await json('config.json')
+  config = await json('config.json').catch(() => null)
+  if (!config?.merchants?.[0]?.address) throw new Error('Could not load the merchant list from config.json. Reload the page to try again.')
   deployment = (await json('deployment.local.json')) || (await json('deployment.testnet.json'))
-  core = await loadCore('tearoff.wasm')
+  try {
+    core = await loadCore('tearoff.wasm')
+  } catch {
+    throw new Error('Could not load the receipt checker (tearoff.wasm). Reload the page in a browser with WebAssembly support.')
+  }
   showDeployment()
   $('merchant').textContent = config.merchants[0]?.address ?? ''
   $('merchantName').textContent = config.merchants[0]?.label ?? ''
@@ -1059,32 +1067,35 @@ async function main() {
     $('receipt').value = v.slice(0, -1) + (v.endsWith('0') ? '1' : '0')
     openReceipt()
   }
-  const example = await json('example.json')
-  $('hero').hidden = !example
-  $('batchExample').hidden = !example
-  $('batchExample').onclick = () => {
-    const r = example.receipt
-    $('batch').value = [r, r, r.slice(0, -1) + (r.endsWith('0') ? '1' : '0')].join('\n')
-    checkBatch()
-  }
-  $('example').onclick = () => {
-    $('receipt').value = example.receipt
-    $('checks').scrollIntoView({ behavior: 'smooth', block: 'center' })
-    openReceipt()
-  }
-  if (example) {
+  example = await json('example.json').catch(() => null)
+  if (!example?.txid || !example.ufvk || !example.receipt) {
+    example = null
+    $('mode').textContent += ' The example is unavailable. Paste your own receipt in step 2 or reload to retry.'
+  } else {
+    $('hero').hidden = $('batchExample').hidden = $('exampleKey').hidden = false
+    $('batchExample').onclick = () => {
+      const r = example.receipt
+      $('batch').value = [r, r, r.slice(0, -1) + (r.endsWith('0') ? '1' : '0')].join('\n')
+      checkBatch()
+    }
+    $('example').onclick = () => {
+      $('receipt').value = example.receipt
+      $('checks').scrollIntoView({ behavior: 'smooth', block: 'center' })
+      openReceipt()
+    }
     $('tour').onclick = () => tour(example)
+    $('exampleKey').onclick = () => {
+      dropReceipts()
+      $('txid').value = example.txid
+      $('ufvk').value = example.ufvk
+    }
     showEvidence(example)
-  }
-  $('exampleKey').onclick = () => {
-    dropReceipts()
-    $('txid').value = example.txid
-    $('ufvk').value = example.ufvk
   }
   showLedger()
   memoPreview()
   const linked = location.hash.match(/#r=(.+)$/)?.[1]
   if (linked) { $('receipt').value = linked; openReceipt() }
+  $('workflow').inert = false
   document.body.dataset.ready = '1'
 }
 

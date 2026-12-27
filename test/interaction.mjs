@@ -53,6 +53,7 @@ async function open({ backstop = false } = {}) {
     const url = req.url()
     const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }
     const json = (body, status = 200) => req.respond({ status, headers, contentType: 'application/json', body: JSON.stringify(body) })
+    if (page.missing && url === new URL(page.missing, web.url).href) return void json({}, 404)
     if (page.holdPractice && url.endsWith('/practice.json')) {
       return void page.held.push(() => req.respond({ status: 404, headers, body: 'not found' }))
     }
@@ -169,6 +170,7 @@ test('the tour locks the other buttons and inputs until it is done', async () =>
   const locked = await page.evaluate(() => ['example', 'flip', 'open', 'pay', 'batchCheck', 'contractCheck',
     'practice', 'tear', 'noir', 'receipt', 'payee', 'batch'].map((id) => document.getElementById(id).disabled))
   assert.deepEqual(locked, Array(12).fill(true))
+  assert.match(await text(page, '#tour'), /Replaying/)
   // Pressing them anyway changes nothing: the receipt box still holds what the tour put there.
   await page.evaluate(() => { document.getElementById('flip').click(); document.getElementById('example').click() })
   await page.$eval('#batchList button', (b) => b.click())
@@ -182,6 +184,7 @@ test('the tour locks the other buttons and inputs until it is done', async () =>
   const free = await page.evaluate(() => ['example', 'flip', 'open', 'batchCheck', 'contractCheck',
     'practice', 'tear', 'receipt', 'payee'].map((id) => document.getElementById(id).disabled))
   assert.deepEqual(free, Array(9).fill(false))
+  assert.equal(await text(page, '#tour'), 'Replay the whole flow (no wallet)')
   assert.equal(await page.$eval('#pay', (n) => n.disabled), false)
   assert.deepEqual(page.errors, [])
 })
@@ -370,5 +373,35 @@ test('a pending address lookup blocks a payment and a second lookup, even if dec
   assert.equal(await page.$eval('#payee', (n) => n.readOnly), false)
   await page.click('#noir')
   await waitText(page, '#noirStatus', /Broadcast (ab){32}\. Next/)
+  assert.deepEqual(page.errors, [])
+})
+
+test('a missing example leaves manual checks usable and gives a next step', async () => {
+  const page = await open()
+  page.missing = 'example.json'
+  await page.reload()
+  await page.waitForSelector('body[data-ready]')
+  for (const id of ['hero', 'batchExample', 'exampleKey']) {
+    assert.equal(await page.$eval(`#${id}`, (n) => n.hidden), true)
+  }
+  assert.match(await text(page, '#mode'), /example.*reload/i)
+  await page.click('#contractCheck')
+  await waitText(page, '#backstopResult', /Paste a receipt/)
+  await openExample(page)
+  assert.deepEqual(page.errors, [])
+})
+
+test('when a required asset is missing, name it and explain how to retry', async () => {
+  const page = await open()
+  for (const file of ['config.json', 'tearoff.wasm']) {
+    page.missing = file
+    await page.reload()
+    await waitText(page, '#mode', /Could not start/)
+    const message = await text(page, '#mode')
+    assert.ok(message.includes(file))
+    assert.match(message, /[Rr]eload/)
+    assert.doesNotMatch(message, /null|undefined/)
+    assert.equal(await page.$eval('main', (n) => n.inert), true)
+  }
   assert.deepEqual(page.errors, [])
 })
