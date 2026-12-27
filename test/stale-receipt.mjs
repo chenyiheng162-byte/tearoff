@@ -5,6 +5,7 @@ import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import puppeteer from 'puppeteer-core'
+import { toFunctionSelector } from 'viem'
 import { serve } from '../scripts/serve.mjs'
 import { CHROME } from '../scripts/testnet/session.mjs'
 
@@ -22,6 +23,8 @@ const lightwalletd = {
   GetBlock: Buffer.from(saved.compactBlock, 'hex'),
 }
 
+const RECORD_COUNT = toFunctionSelector('recordCount()')
+
 let browser, web
 before(async () => {
   web = await serve(4191)
@@ -30,7 +33,7 @@ before(async () => {
 after(async () => { await browser?.close(); web?.stop() })
 
 /** A page whose Zcash transaction fetches can be held back and released by the test. */
-async function open({ backstop } = {}) {
+async function open({ backstop, holdLedger } = {}) {
   const page = await (await browser.createBrowserContext()).newPage()
   page.held = []
   page.errors = []
@@ -57,10 +60,15 @@ async function open({ backstop } = {}) {
       return void json({ result: method === 'getblock' ? { hash, confirmations, tx: txids } : header })
     }
     if ([config.rpc, ...config.rpcFallbacks].some((u) => url.startsWith(u))) {
-      const { id, method } = JSON.parse(req.postData())
+      const { id, method, params } = JSON.parse(req.postData())
+      // The ledger's first question, asked once on load, kept waiting; the test answers it later with a failure.
+      if (holdLedger && !page.ledger && method === 'eth_call' && params[0].data.startsWith(RECORD_COUNT)) {
+        page.ledger = () => json({ jsonrpc: '2.0', id, error: { code: -32000, message: 'the node is down' } })
+        return
+      }
       if (page.noReceipt && method === 'eth_getTransactionReceipt') return void json({ jsonrpc: '2.0', id, error: { code: -32000, message: 'the node is down' } })
       if (page.mined && method === 'eth_getTransactionReceipt') {
-        page.failReads = true // the transaction is in; every contract read from here on gets no answer
+        if (!page.keepReads) page.failReads = true // the transaction is in; every contract read from here on gets no answer
         return void json({ jsonrpc: '2.0', id, result: { status: '0x1', blockNumber: '0x0', transactionHash: `0x${'ab'.repeat(32)}`, logs: [] } })
       }
       if (page.failReads && method === 'eth_call') return void json({ jsonrpc: '2.0', id, error: { code: -32000, message: 'the node is down' } })
@@ -289,5 +297,74 @@ test('the link from "Copy link", pasted into the box, opens its receipt; other j
   await page.click('#open')
   await page.waitForFunction(() => /Receipt rejected/.test(document.getElementById('checks').textContent), { timeout: 30000 })
   assert.equal((await state(page)).pay, 'off')
+  assert.deepEqual(page.errors, [])
+})
+
+/** A wallet whose eth_sendTransaction answers only when the test says so. */
+const slowWallet = (page, account) => page.evaluate((account) => {
+  window.ethereum = {
+    request: ({ method }) => {
+      if (method === 'eth_requestAccounts' || method === 'eth_accounts') return Promise.resolve([account])
+      if (method === 'eth_chainId') return Promise.resolve('0x61')
+      if (method === 'wallet_switchEthereumChain') return Promise.resolve(null)
+      if (method === 'eth_sendTransaction') return new Promise((r, no) => { window.send = () => r(`0x${'ab'.repeat(32)}`); window.decline = () => no(new Error('declined')) })
+      return Promise.reject(new Error(`not answered here: ${method}`))
+    },
+  }
+}, account)
+
+const EARLIER = /About the receipt that was in the box when you pressed/
+
+for (const [outcome, answer, wanted] of [['refused', 'decline', /Refused/], ['unconfirmed', 'send', /could not confirm/]]) {
+  test(`a Reimburse that ends ${outcome} after the receipt changed says which receipt it is about`, async () => {
+    const page = await open()
+    await slowWallet(page, read('../web/deployment.testnet.json').treasurer)
+    await type(page, fx.receipt)
+    await page.click('#open')
+    await ready(page)
+    page.noReceipt = true
+    await page.click('#pay')
+    await page.waitForFunction(() => window.send, { timeout: 30000 })
+    await type(page, 'somebody else entirely')
+    await page.evaluate((a) => window[a](), answer)
+    await page.waitForFunction((source) => new RegExp(source).test(document.getElementById('payResult').textContent), { timeout: 60000 }, wanted.source)
+    assert.match(await page.$eval('#payResult', (n) => n.textContent), EARLIER)
+    assert.deepEqual(page.errors, [])
+  })
+}
+
+for (const [outcome, answer, mined, wanted] of [['refused', 'decline', false, /Refused/], ['mined', 'send', true, /Claim opened/]]) {
+  test(`a claim that ends ${outcome} after the receipt changed says which receipt it is about`, async () => {
+    const page = await open({ backstop: { address: `0x${'2'.repeat(40)}` } })
+    await slowWallet(page, `0x${'1'.repeat(40)}`)
+    await type(page, fx.receipt)
+    await page.click('#open')
+    await ready(page)
+    page.mined = mined
+    await page.$eval('#openClaim', (b) => b.click())
+    await page.waitForFunction(() => window.send, { timeout: 30000 })
+    await type(page, 'somebody else entirely')
+    await page.evaluate((a) => window[a](), answer)
+    await page.waitForFunction((source) => new RegExp(source).test(document.getElementById('backstopResult').textContent), { timeout: 60000 }, wanted.source)
+    assert.match(await page.$eval('#backstopResult', (n) => n.textContent), EARLIER)
+  })
+}
+
+test('a slow, older ledger read does not replace a newer one', async () => {
+  const page = await open({ holdLedger: true })
+  await slowWallet(page, read('../web/deployment.testnet.json').treasurer)
+  await type(page, fx.receipt)
+  await page.click('#open')
+  await ready(page)
+  page.mined = page.keepReads = true
+  await page.click('#pay') // once mined, the page reads the ledger again
+  await page.waitForFunction(() => window.send, { timeout: 30000 })
+  await page.evaluate(() => window.send())
+  const head = () => page.$eval('#ledgerHead', (n) => n.textContent)
+  await page.waitForFunction(() => /on record/.test(document.getElementById('ledgerHead').textContent), { timeout: 60000 })
+  page.failReads = true // the spare nodes do not answer it either
+  await page.ledger()
+  await settle()
+  assert.match(await head(), /on record/)
   assert.deepEqual(page.errors, [])
 })

@@ -320,8 +320,10 @@ async function record(uid) {
   return { uid, key, payee, amount, committed, attester: a.attester, schema: a.schema, time: Number(a.time) }
 }
 
+let ledgerRun = 0
 async function showLedger() {
   if (!deployment) return
+  const run = ++ledgerRun
   const list = $('ledger')
   try {
     const count = Number(await read('recordCount'))
@@ -330,6 +332,7 @@ async function showLedger() {
     const funds = await publicClient().readContract({ address: deployment.token, abi: tokenAbi, functionName: 'balanceOf', args: [deployment.pool] })
     const { backstop } = deployment
     const kept = backstop && await publicClient().readContract({ address: deployment.token, abi: tokenAbi, functionName: 'balanceOf', args: [backstop.address] })
+    if (run !== ledgerRun) return
     $('ledgerHead').textContent = `${count} reimbursement(s) on record${count > 5 ? '; the most recent 5 are listed below' : ''}. ${formatUnits(funds, 6)} tUSD left in the pool.` +
       (backstop ? ` The backstop pays from its own fund and leaves no record here: ${formatUnits(kept, 6)} tUSD left in it.` : '')
     list.replaceChildren(...last.map((r) => el('li', {},
@@ -337,6 +340,7 @@ async function showLedger() {
       el('span', { textContent: `${new Date(r.time * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC, BAS record ${short(r.uid)}` }))))
     $('ledgerBox').hidden = false
   } catch (e) {
+    if (run !== ledgerRun) return
     $('ledgerHead').textContent = `Ledger not reachable: the BNB Chain RPC (the BSC testnet node this page asks) did not answer (${errorText(e)}). Wait a minute, or try another network connection, then reload.`
     $('ledgerBox').hidden = false
   }
@@ -449,6 +453,10 @@ async function contractCheck(item) {
 }
 
 const backstopSay = (...nodes) => $('backstopResult').replaceChildren(...nodes)
+/** An answer that comes back after the box has moved on is still shown, but not as if it were about what is there now. */
+const about = (pressedFor) => (pressedFor && $('receipt').value.trim() !== pressedFor
+  ? [el('p', { className: 'fine', textContent: 'About the receipt that was in the box when you pressed the button, not the one there now.' })]
+  : [])
 const backstopRow = (label, detail) => el('li', { className: 'ok' }, el('b', { textContent: label }), el('span', { textContent: detail }))
 
 async function needReceipt() {
@@ -578,17 +586,18 @@ async function backstopSend(button, functionName, argsOf, signer = anySigner) {
       : released ? 'Closed without paying: the treasurer had already reimbursed this payment. It was paid once.' : { open: 'Claim opened. The contract checked the Zcash payment itself; the treasurer was not involved.',
       pay: 'Settled without the treasurer.', object: 'Objection recorded.' }[functionName]
     if (functionName === 'pay') batchOutdated()
-    backstopSay(el('p', { className: 'good', textContent: done }),
+    backstopSay(...about(pressedFor), el('p', { className: 'good', textContent: done }),
       el('dl', {}, el('dt', { textContent: deployment.local ? `Transaction (${place()})` : 'Transaction' }), el('dd', {}, explorer('tx', hash))))
-    await Promise.all([openReceipt(), showLedger()])
+    // Opening whatever is in the box now would also clear the answer above, hash and all.
+    await Promise.all([about(pressedFor).length ? undefined : openReceipt(), showLedger()])
   } catch (e) {
     if (sent) {
       if (functionName === 'pay') batchOutdated(true)
-      backstopSay(...unconfirmed(sent, e))
+      backstopSay(...about(pressedFor), ...unconfirmed(sent, e))
     }
     // The receipt that was pressed for has left the box: what is in it now is not opened on the visitor's behalf.
     else if (pressedFor && $('receipt').value.trim() !== pressedFor) {
-      backstopSay(el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
+      backstopSay(...about(pressedFor), el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
       button.disabled = false // hidden until a receipt is opened again
       return
     } else {
@@ -928,6 +937,7 @@ async function reimburse() {
   const out = $('payResult')
   const item = current
   const { receipt, opened, result, amount } = item
+  const pressedFor = $('receipt').value.trim()
   $('pay').disabled = true
   let sent
   try {
@@ -967,8 +977,8 @@ async function reimburse() {
     await Promise.all([showLedger(), showBackstop()])
   } catch (e) {
     // The button stays off after a send: opening the receipt again asks the pool first.
-    if (sent) { batchOutdated(true); return out.replaceChildren(...unconfirmed(sent, e)) }
-    out.replaceChildren(el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
+    if (sent) { batchOutdated(true); return out.replaceChildren(...about(pressedFor), ...unconfirmed(sent, e)) }
+    out.replaceChildren(...about(pressedFor), el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
     const state = await refreshPayState(item, e)
     if (current === item && state === 'paid') {
       out.append(el('p', { className: 'fine', textContent: 'This output has already been paid, so Reimburse stays off. Open the receipt again to see the record.' }))
