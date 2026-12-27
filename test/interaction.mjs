@@ -292,3 +292,36 @@ test('a payment waiting in the wallet is sent once, with the amount and address 
   assert.deepEqual(await page.evaluate(() => ['amount', 'payee'].map((id) => document.getElementById(id).readOnly)), [false, false])
   assert.deepEqual(page.errors, [])
 })
+
+test('an address the wallet returns late does not replace the one a payment was started with', async () => {
+  const page = await open()
+  await page.evaluate(noirMock, { txid: 'ab'.repeat(32), payee: '0x000000000000000000000000000000000000bEEF' })
+  // Hold both wallet windows: the one for the BNB address, then the one for the payment.
+  await page.evaluate(() => {
+    const { zcash, ethereum } = window.noirwallet
+    const hold = (wallet, name, gate) => {
+      const request = wallet.request.bind(wallet)
+      wallet.request = async (call) => {
+        if (call.method === name) await new Promise((r) => { window[gate] = r })
+        const result = await request(call)
+        window[`${gate}Done`] = true
+        return result
+      }
+    }
+    hold(ethereum, 'eth_requestAccounts', 'address')
+    hold(zcash, 'zcash_getAccounts', 'payment')
+  })
+  const payee = '0xe7890Ed408b73A34518b813704dAccB866eC122f'
+  await type(page, '#amount', '0.01')
+  await page.click('#noirPayee')
+  await page.waitForFunction(() => window.address)
+  await type(page, '#payee', payee)
+  await page.click('#noir')
+  await page.waitForFunction(() => window.payment)
+  await page.evaluate(() => window.address())
+  await page.waitForFunction(() => window.addressDone)
+  assert.equal(await page.$eval('#payee', (n) => n.value), payee)
+  await page.evaluate(() => window.payment())
+  await waitText(page, '#noirStatus', /Broadcast (ab){32}\. Next/)
+  assert.deepEqual(page.errors, [])
+})

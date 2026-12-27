@@ -235,6 +235,8 @@ async function payeeFromNoir() {
     if (!evm) throw new Error('This Noir Wallet has no BNB Chain account enabled. Type the address instead.')
     $('noirStatus').textContent = 'Waiting for Noir Wallet: unlock it and answer its window.'
     const [account] = await evm.request({ method: 'eth_requestAccounts' })
+    // A payment started while the wallet was being asked: the address it names stays on screen.
+    if (paying) return
     if (!account) throw new Error('This Noir Wallet gave no BNB Chain account. Type the address instead.')
     $('payee').value = account
     memoPreview()
