@@ -39,11 +39,11 @@
   <button id="noirPayee" class="ghost small">Use my Noir Wallet BNB address</button>
   <label>Memo to send<code id="memo"></code></label>
   <div class="row">
-    <label class="narrow">Amount (TAZ)<input id="amount" value="0.01"></label>
+    <label class="narrow">Amount (TAZ)<input id="amount" inputmode="decimal" value="0.01"></label>
     <button id="noir" class="ghost">Pay with Noir Wallet</button>
   </div>
   <p class="fine" id="expected" aria-live="polite"></p>
-  <p class="fine" id="noirStatus">Noir Wallet buttons use @noir-wallet/sdk. The page was tested with the real extension up to finding it; address, key export and paying were tested against a mock only. No payment has been made with the real extension.</p>
+  <p class="fine" id="noirStatus" role="status">Noir Wallet buttons use @noir-wallet/sdk. The page was tested with the real extension up to finding it; address, key export and paying were tested against a mock only. No payment has been made with the real extension.</p>
   <hr>
   <label>Transaction id<input id="txid" spellcheck="false"></label>
   <button id="tearNoir">Tear off with Noir Wallet</button>

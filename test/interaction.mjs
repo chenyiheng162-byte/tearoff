@@ -8,6 +8,7 @@ import puppeteer from 'puppeteer-core'
 import { toFunctionSelector } from 'viem'
 import { serve } from '../scripts/serve.mjs'
 import { CHROME } from '../scripts/testnet/session.mjs'
+import { noirMock } from './noir-mock.mjs'
 
 const read = (p) => JSON.parse(readFileSync(new URL(p, import.meta.url)))
 const fx = read('../fixtures/payment.json')
@@ -290,5 +291,84 @@ test('a tour without a backstop answer leaves reimbursement disabled', async () 
   assert.match(await text(page, '#steps'), /could not be checked just now/)
   assert.doesNotMatch(await text(page, '#steps'), /not reimbursed yet/)
   assert.equal(await page.$eval('#pay', (b) => b.disabled), true)
+  assert.deepEqual(page.errors, [])
+})
+
+test('Noir only receives positive, precise and reimbursable amounts with a nonzero payee', async () => {
+  const page = await open()
+  await page.evaluate(noirMock, { txid: 'ab'.repeat(32) })
+  await type(page, '#payee', `0x${'0'.repeat(40)}`)
+  await page.click('#noir')
+  assert.match(await text(page, '#payeeCheck'), /zero address/)
+  await type(page, '#payee', deployment.pool)
+  for (const value of ['', '0', '1,5', '-1', '1e-2', '0.123456789']) {
+    await type(page, '#amount', value)
+    await page.click('#noir')
+    assert.match(await text(page, '#expected'), /at most 8 decimals/)
+    assert.match(await text(page, '#noirStatus'), /Enter the amount in TAZ first/)
+  }
+  await type(page, '#amount', '0.00000001')
+  await page.click('#noir')
+  assert.match(await text(page, '#expected'), /too small/)
+  await type(page, '#amount', '3')
+  await page.click('#noir')
+  assert.match(await text(page, '#expected'), /over the pool cap.*cannot be reimbursed at all/)
+  assert.deepEqual(await page.evaluate(() => window.noirCalls), [])
+  await type(page, '#amount', '2.5')
+  assert.match(await text(page, '#expected'), /as 100 tUSD/)
+  assert.deepEqual(page.errors, [])
+})
+
+test('a pending Noir payment uses the original amount and payee exactly once', async () => {
+  const page = await open()
+  await page.evaluate(noirMock, { txid: 'ab'.repeat(32), payee: deployment.treasurer })
+  await page.evaluate(() => {
+    const { request } = window.noirwallet.zcash
+    window.noirwallet.zcash.request = async (call) => {
+      if (call.method === 'zcash_getAccounts') await new Promise((r) => { window.answer = r })
+      return request(call)
+    }
+  })
+  await type(page, '#payee', deployment.pool)
+  await page.click('#noir')
+  await page.waitForFunction(() => window.answer)
+  const locks = () => page.evaluate(() => ['amount', 'payee', 'noir', 'noirPayee'].map((id) => {
+    const field = document.getElementById(id)
+    return field.disabled || field.readOnly === true
+  }))
+  assert.deepEqual(await locks(), Array(4).fill(true))
+  await page.click('#noir')
+  await page.click('#noirPayee')
+  assert.equal(await page.$eval('#payee', (n) => n.value), deployment.pool)
+  await page.$eval('#amount', (n) => { n.value = '2' })
+  await page.evaluate(() => window.answer())
+  await waitText(page, '#noirStatus', /Broadcast (ab){32}\. Next/)
+  const sent = (await page.evaluate(() => window.noirSent)).flat()
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].amount, '0.01')
+  assert.ok(sent[0].memo.endsWith(deployment.pool))
+  assert.deepEqual(await locks(), Array(4).fill(false))
+  assert.deepEqual(page.errors, [])
+})
+
+test('a pending address lookup blocks a payment and a second lookup, even if declined', async () => {
+  const page = await open()
+  await page.evaluate(noirMock, { txid: 'ab'.repeat(32) })
+  await page.evaluate(() => {
+    window.noirwallet.ethereum.request = () => new Promise((_, reject) => {
+      window.noirCalls.push('lookup')
+      window.decline = () => reject(new Error('Declined'))
+    })
+  })
+  await type(page, '#payee', deployment.pool)
+  await page.click('#noirPayee')
+  await page.click('#noir')
+  await page.click('#noirPayee')
+  await page.evaluate(() => window.decline())
+  await waitText(page, '#noirStatus', /Declined/)
+  assert.deepEqual(await page.evaluate(() => window.noirCalls), ['lookup'])
+  assert.equal(await page.$eval('#payee', (n) => n.readOnly), false)
+  await page.click('#noir')
+  await waitText(page, '#noirStatus', /Broadcast (ab){32}\. Next/)
   assert.deepEqual(page.errors, [])
 })

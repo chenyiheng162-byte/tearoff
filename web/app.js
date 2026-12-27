@@ -131,6 +131,11 @@ function setBusy(on) {
   $('backstopPay').disabled = $('backstopPay').hidden
   $('objectSend').disabled = $('backstopObject').hidden
 }
+// A pending wallet or batch request can finish while the replay still holds the controls.
+function setControlDisabled(id, disabled) {
+  if (busyCount) busySaved.set(id, disabled)
+  else $(id).disabled = disabled
+}
 async function withBusy(run) {
   setBusy(true)
   try { return await run() } finally { setBusy(false) }
@@ -143,6 +148,7 @@ const guarded = (fn) => (...args) => (busyCount ? undefined : fn(...args))
 /** EIP-55: mixed case carries a checksum, one case carries none. A warning, never a block: the address is the contributor's to judge. */
 function payeeState(payee) {
   if (!/^0x[0-9a-fA-F]{40}$/.test(payee)) return { ok: false, why: payee ? 'That is not a BNB Chain address yet: 0x plus 40 hex characters.' : '' }
+  if (/^0x0{40}$/.test(payee)) return { ok: false, why: 'The pool cannot pay the zero address. Enter your BNB Chain address.' }
   const hex = payee.slice(2)
   if (hex === hex.toLowerCase() || hex === hex.toUpperCase()) {
     return { ok: true, why: `Warning: no EIP-55 checksum (all ${hex === hex.toLowerCase() ? 'lower' : 'upper'} case), so a typo cannot be caught. Compare every character with your wallet before paying. With its checksum this address is ${getAddress(payee)}.` }
@@ -151,6 +157,21 @@ function payeeState(payee) {
     return { ok: true, why: `Warning: the EIP-55 checksum in this address does not match, so a character may be wrong. Copy it from your wallet again before paying; with a matching checksum it would be ${getAddress(payee)}.` }
   }
   return { ok: true, why: 'EIP-55 checksum ok.' }
+}
+
+// Check precision before parseUnits, which rounds extra digits. Preview and send use the same quote.
+function paymentQuote() {
+  const amount = $('amount').value.trim()
+  if (!/^(?:\d+(?:\.\d{0,8})?|\.\d{1,8})$/.test(amount) || parseUnits(amount, 8) === 0n) {
+    return { error: 'Enter the amount in TAZ first. Use a positive number with at most 8 decimals.' }
+  }
+  const reimbursement = quote(parseUnits(amount, 8), deployment.tokensPerZec)
+  if (!reimbursement) return { error: 'This amount is too small for a reimbursement. Enter a larger amount.' }
+  const cap = BigInt(deployment.maxPerClaim)
+  if (reimbursement > cap) {
+    return { error: `Warning: ${amount} TAZ at this rate is ${formatUnits(reimbursement, 6)} tUSD, over the pool cap of ${formatUnits(cap, 6)} tUSD per claim. This payment cannot be reimbursed at all. Enter a smaller amount.` }
+  }
+  return { amount, reimbursement }
 }
 
 function memoPreview() {
@@ -162,17 +183,8 @@ function memoPreview() {
     : state.why || 'The reimbursement will go to the address you enter here. Check it before paying: a shielded payment cannot be taken back.'
   // What this payment should come back as, at the pool's own rate and cap, before any money moves.
   if (!deployment) { $('expected').textContent = ''; return }
-  let zatoshi
-  try { zatoshi = parseUnits($('amount').value.trim() || '0', 8) } catch { zatoshi = undefined }
-  if (zatoshi === undefined || zatoshi <= 0n) {
-    $('expected').textContent = 'Enter the amount in TAZ to see what it should be reimbursed as.'
-    return
-  }
-  const amount = quote(zatoshi, deployment.tokensPerZec)
-  const cap = BigInt(deployment.maxPerClaim)
-  $('expected').textContent = amount > cap
-    ? `Warning: ${$('amount').value.trim()} TAZ at this rate is ${formatUnits(amount, 6)} tUSD, over the pool cap of ${formatUnits(cap, 6)} tUSD per claim. Paying that much cannot be reimbursed in full.`
-    : `Paying ${$('amount').value.trim()} TAZ should be reimbursed as ${formatUnits(amount, 6)} tUSD${state.ok ? ` to ${payee}` : ''}.`
+  const { amount, reimbursement, error } = paymentQuote()
+  $('expected').textContent = error ?? `Paying ${amount} TAZ should be reimbursed as ${formatUnits(reimbursement, 6)} tUSD${state.ok ? ` to ${payee}` : ''}.`
 }
 
 function noirWallet() {
@@ -191,41 +203,50 @@ async function noirTestnet(wallet) {
   if (account?.shielded?.startsWith('u1')) throw new Error('Noir Wallet is on mainnet. Switch it to Testnet Mode; this demo is testnet only.')
 }
 
-async function payWithNoir() {
-  const out = $('noirStatus')
+// An address lookup and a payment must not overlap or replace each other's status.
+async function askNoir(run) {
+  if ($('noir').disabled) return
+  $('noir').disabled = $('noirPayee').disabled = true
+  $('amount').readOnly = $('payee').readOnly = true
   try {
-    const wallet = noirWallet()
-    const memo = $('memo').textContent
-    const payee = $('payee').value.trim()
-    const state = payeeState(payee)
-    if (!memo.startsWith('tearoff1:') || !state.ok) throw new Error('Enter your BNB Chain address first.')
-    out.textContent = `Paying ${$('amount').value} TAZ to ${config.merchants[0].label}. The memo names payee ${payee}, so the reimbursement will go to that address. ${state.why} Waiting for Noir Wallet: unlock it and answer its window.`
-    await noirTestnet(wallet)
-    const txid = await wallet.zcash.sendTransaction({
-      to: config.merchants[0].address, amount: $('amount').value, memo, fundingSource: 'shielded',
-    })
-    $('txid').value = txid
-    dropReceipts()
-    out.textContent = `Broadcast ${txid}. Next: Tear off with Noir Wallet, below. A block takes about 75 seconds.`
+    await run(noirWallet(), $('noirStatus'))
   } catch (e) {
-    out.textContent = errorText(e)
+    $('noirStatus').textContent = errorText(e)
+  } finally {
+    setControlDisabled('noir', false)
+    setControlDisabled('noirPayee', false)
+    $('amount').readOnly = $('payee').readOnly = false
   }
 }
 
-async function payeeFromNoir() {
-  try {
-    const evm = noirWallet().ethereum
-    if (!evm) throw new Error('This Noir Wallet has no BNB Chain account enabled. Type the address instead.')
-    $('noirStatus').textContent = 'Waiting for Noir Wallet: unlock it and answer its window.'
-    const [account] = await evm.request({ method: 'eth_requestAccounts' })
-    if (!account) throw new Error('This Noir Wallet gave no BNB Chain account. Type the address instead.')
-    $('payee').value = account
-    memoPreview()
-    $('noirStatus').textContent = 'BNB address taken from Noir Wallet.'
-  } catch (e) {
-    $('noirStatus').textContent = errorText(e)
-  }
-}
+const payWithNoir = () => askNoir(async (wallet, out) => {
+  const payee = $('payee').value.trim()
+  const state = payeeState(payee)
+  if (!deployment) throw new Error('No reimbursement pool is deployed here. Nothing was sent.')
+  if (!state.ok) throw new Error(state.why || 'Enter your BNB Chain address first.')
+  const { amount, error } = paymentQuote()
+  if (error) throw new Error(`${error} Nothing was sent.`)
+  const memo = memoFor(deployment.pool, payee)
+  out.textContent = `Paying ${amount} TAZ to ${config.merchants[0].label}. The memo names payee ${payee}. ${state.why} Waiting for Noir Wallet. Unlock it and answer its window.`
+  await noirTestnet(wallet)
+  const txid = await wallet.zcash.sendTransaction({
+    to: config.merchants[0].address, amount, memo, fundingSource: 'shielded',
+  })
+  $('txid').value = txid
+  dropReceipts()
+  out.textContent = `Broadcast ${txid}. Next: Tear off with Noir Wallet, below. A block takes about 75 seconds.`
+})
+
+const payeeFromNoir = () => askNoir(async (wallet, out) => {
+  const evm = wallet.ethereum
+  if (!evm) throw new Error('This Noir Wallet has no BNB Chain account enabled. Type the address instead.')
+  out.textContent = 'Waiting for Noir Wallet: unlock it and answer its window.'
+  const [account] = await evm.request({ method: 'eth_requestAccounts' })
+  if (!account) throw new Error('This Noir Wallet gave no BNB Chain account. Type the address instead.')
+  $('payee').value = account
+  memoPreview()
+  out.textContent = 'BNB address taken from Noir Wallet.'
+})
 
 let receiptsRun = 0
 
@@ -717,12 +738,6 @@ async function openReceipt() {
 
 let batchRun = 0
 
-// The tour may finish before or after a pending batch. Both must release the button before it is usable.
-function setBatchChecking(checking) {
-  if (busyCount) busySaved.set('batchCheck', checking)
-  else $('batchCheck').disabled = checking
-}
-
 async function batchRow({ line, text }, fetched) {
   const row = { line }
   let receipt, tx
@@ -761,7 +776,7 @@ function clearBatch() {
   $('batchList').replaceChildren()
   $('batchCsv').hidden = true
   $('batchCsv').removeAttribute('href')
-  setBatchChecking(false)
+  setControlDisabled('batchCheck', false)
 }
 
 /** A payment makes the statuses above it out of date, so the old CSV is withdrawn until the next check. */
@@ -779,7 +794,7 @@ async function checkBatch() {
   const entries = splitReceipts($('batch').value)
   if (!entries.length) return say('Paste one receipt per line first.')
   if (entries.length > BATCH_LIMIT) return say(`Too many receipts: ${entries.length}. Check at most ${BATCH_LIMIT} at a time.`)
-  setBatchChecking(true)
+  setControlDisabled('batchCheck', true)
   const fetched = new Map()
   const checked = []
   for (const entry of entries) {
@@ -803,7 +818,7 @@ async function checkBatch() {
     }) })] : []))))
   $('batchCsv').href = `data:text/csv;charset=utf-8,${encodeURIComponent('\uFEFF' + toCsv(rows))}`
   $('batchCsv').hidden = false
-  setBatchChecking(false)
+  setControlDisabled('batchCheck', false)
 }
 
 /** The whole flow on the published example, step by step, with each result checked before it is shown. */
