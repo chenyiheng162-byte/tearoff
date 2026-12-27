@@ -102,7 +102,7 @@
 
 <section id="backstop" class="wide" hidden>
   <h2><span>3</span> No answer from the treasurer?</h2>
-  <p>Then a contract on BNB Chain checks the payment. It is given the Zcash block and the receipt, and works everything out itself: the block's proof of work, the transaction in it, and what that one shielded output paid, to whom and with which memo. The treasurer then has <b id="backstopWait">a fixed time</b> to object in public. If they stay silent, the payout goes through.</p>
+  <p>A BNB Chain contract checks the Zcash block’s proof of work and uses the receipt to verify the payment, merchant and memo. Once a claim opens, the treasurer has <b id="backstopWait">a fixed time</b> to object in public. If that time passes without an objection, anyone can trigger the payout. If the pool already reimbursed the payment, the claim closes with no second payment.</p>
   <p id="backstopLent" class="fine"><b>Not deployed on the public testnet yet.</b> For the check below, a public BSC testnet node is handed the contract's bytecode for one read-only call and runs it on the real Zcash bytes. Nothing is stored on chain, and a claim cannot be opened there; <b>Be the treasurer yourself</b>, at the top, runs the whole path on a practice copy in this tab.</p>
   <button id="contractCheck">Let the contract check this receipt (free, nothing sent)</button>
   <p class="fine">Uses the receipt in step 2, or the example if available and the box is empty. <span id="checkWhere">The BNB Chain server that runs the check sees the receipt.</span></p>

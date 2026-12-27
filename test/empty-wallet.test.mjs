@@ -100,3 +100,10 @@ test('the page asks for gas and for the chain only through these helpers', () =>
   const checks = app.match(/requireGas\(/g)?.length ?? 0
   assert.ok(sends > 0 && checks >= sends, `${sends} writeContract call(s), ${checks} gas check(s)`)
 })
+
+test('step 3 explains who triggers a payout and what happens if the pool already paid', () => {
+  const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8')
+  const instructions = html.match(/<section id="backstop"[^>]*>[\s\S]*?<p>([\s\S]*?)<\/p>/)?.[1] ?? ''
+  assert.match(instructions, /anyone can trigger the payout/i)
+  assert.match(instructions, /pool already reimbursed.*no second payment/i)
+})
