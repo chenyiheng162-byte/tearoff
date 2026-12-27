@@ -88,6 +88,7 @@ async function open({ backstop = false } = {}) {
         } else if (data.startsWith(BALANCE)) result = `0x${word(500000000)}`
         else if (data.startsWith(CLAIMED)) result = page.claimed
         else if (to?.toLowerCase() === BACKSTOP && data.startsWith(CLAIMS)) {
+          if (page.failClaim) return void json({ jsonrpc: '2.0', id, error: { code: -32000, message: 'claims unavailable' } })
           // (payee, payableAt, state, amount)
           result = `0x${word(0xbe01n)}${word(4102444800)}${word(page.claimState)}${word(400000)}`
         }
@@ -155,6 +156,9 @@ test('flip refuses trailing junk instead of flipping it, and upper-case receipts
 
 test('the tour locks the other buttons and inputs until it is done', async () => {
   const page = await open()
+  await type(page, '#batch', fx.receipt)
+  await page.$eval('#batchCheck', (b) => b.click())
+  await page.waitForSelector('#batchList button')
   page.hold = true
   await page.click('#tour')
   for (let i = 0; !page.held.length; i++) {
@@ -166,6 +170,7 @@ test('the tour locks the other buttons and inputs until it is done', async () =>
   assert.deepEqual(locked, Array(12).fill(true))
   // Pressing them anyway changes nothing: the receipt box still holds what the tour put there.
   await page.evaluate(() => { document.getElementById('flip').click(); document.getElementById('example').click() })
+  await page.$eval('#batchList button', (b) => b.click())
   assert.equal(await page.$eval('#receipt', (n) => n.value), '')
   page.hold = false
   page.held.splice(0).forEach((f) => f())
@@ -250,5 +255,40 @@ test('starting the practice copy locks the other controls until it settles', asy
   const free = await page.evaluate(() => ['tour', 'example', 'flip', 'open', 'receipt', 'tear']
     .map((id) => document.getElementById(id).disabled))
   assert.deepEqual(free, Array(6).fill(false))
+  assert.deepEqual(page.errors, [])
+})
+
+test('the batch and tour agree on a backstop payout, and a failed lookup never counts as due', async () => {
+  const page = await open({ backstop: true })
+  page.claimState = 3 // paid
+  await type(page, '#batch', fx.receipt)
+  await page.$eval('#batchCheck', (b) => b.click())
+  await page.waitForSelector('#batchList li')
+  assert.match(await text(page, '#batchSummary'), /Still to reimburse: 0 tUSD \(0\)\. Already reimbursed: 1/)
+  assert.match(await text(page, '#batchList li'), /already reimbursed.*paid through the backstop/)
+  const csv = await page.$eval('#batchCsv', (a) => decodeURIComponent(a.href))
+  assert.match(csv, /"reimbursed","paid through the backstop"/)
+  await page.click('#tour')
+  await page.waitForSelector('#steps[data-done]')
+  assert.match(await text(page, '#steps'), /already paid through the backstop/)
+  assert.doesNotMatch(await text(page, '#steps'), /not reimbursed yet/)
+  assert.equal(await page.$eval('#pay', (b) => b.disabled), true)
+
+  page.failClaim = true
+  await page.$eval('#batchCheck', (b) => b.click())
+  await page.waitForSelector('#batchList li.unchecked')
+  assert.match(await text(page, '#batchSummary'), /Still to reimburse: 0 tUSD \(0\).*1 not checked/)
+  assert.match(await text(page, '#batchList li'), /backstop could not be read/)
+  assert.deepEqual(page.errors, [])
+})
+
+test('a tour without a backstop answer leaves reimbursement disabled', async () => {
+  const page = await open({ backstop: true })
+  page.failClaim = true
+  await page.click('#tour')
+  await page.waitForSelector('#steps[data-done]')
+  assert.match(await text(page, '#steps'), /could not be checked just now/)
+  assert.doesNotMatch(await text(page, '#steps'), /not reimbursed yet/)
+  assert.equal(await page.$eval('#pay', (b) => b.disabled), true)
   assert.deepEqual(page.errors, [])
 })

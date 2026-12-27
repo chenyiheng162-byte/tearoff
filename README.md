@@ -73,7 +73,8 @@ page in another browser and check the payment again: it shows **Already reimburs
 record checked against the receipt. **Change one character of the key**: nothing opens.
 **Check several receipts at once** takes one receipt per line, checks each on its own, counts a repeated
 payment once, sums the valid ones and exports a CSV (cells starting like a spreadsheet formula are
-escaped; the `counted_` columns add up to the page's total, and a reimbursed row carries its BAS record).
+escaped and the `counted_` columns add up to the page's total). A pool payout carries its BAS record.
+A backstop payout counts as reimbursed too, with the reason in the CSV and no BAS record.
 A button there fills in three example lines: one good, one repeat, one broken. Reimbursing stays one receipt at a time.
 **Try to claim it again (dry run)** asks the pool contract, without a transaction, and it refuses.
 
@@ -203,6 +204,7 @@ each block takes 2, so a batch spanning many blocks can show "Not checked"; try 
 ```bash
 npm test            # core, chain checks and pool
 npm run verify      # live check of a receipt against public nodes
+npm run test:interaction  # page interactions with fixture servers, needs Google Chrome only
 npm run test:stale  # page: the Reimburse button never outlives its receipt; needs Google Chrome, no network
 npm run test:ui     # page; needs Google Chrome
 npm run test:practice   # the page's practice copy; needs Google Chrome and network
