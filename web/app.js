@@ -572,8 +572,10 @@ async function backstopSend(button, functionName, argsOf, signer = anySigner) {
     const hash = sent = await wallet.writeContract(call)
     if ((await pub.waitForTransactionReceipt({ hash })).status !== 'success') { sent = undefined; throw new Error('the transaction reverted') }
     // A claim the pool paid in the meantime is closed without a second payout.
-    const released = functionName === 'pay' && BigInt(await read('claimed', args)) > 0n
-    const done = released ? 'Closed without paying: the treasurer had already reimbursed this payment. It was paid once.' : { open: 'Claim opened. The contract checked the Zcash payment itself; the treasurer was not involved.',
+    // Which of the two happened is only a read: if it gets no answer, the transaction is still confirmed.
+    const released = functionName === 'pay' && await read('claimed', args).then((uid) => BigInt(uid) > 0n, () => undefined)
+    const done = released === undefined ? 'The claim is closed. Whether it paid out, or the treasurer had already reimbursed this payment, could not be read just now; open the receipt again to see.'
+      : released ? 'Closed without paying: the treasurer had already reimbursed this payment. It was paid once.' : { open: 'Claim opened. The contract checked the Zcash payment itself; the treasurer was not involved.',
       pay: 'Settled without the treasurer.', object: 'Objection recorded.' }[functionName]
     if (functionName === 'pay') batchOutdated()
     backstopSay(el('p', { className: 'good', textContent: done }),
@@ -945,11 +947,13 @@ async function reimburse() {
     const hash = sent = await wallet.writeContract({ address: deployment.pool, abi: poolAbi, functionName: 'reimburse', args })
     const rec = await pub.waitForTransactionReceipt({ hash })
     if (rec.status !== 'success') { sent = undefined; throw new Error('the transaction reverted') }
+    // Mined and successful: it is paid, even if the two reads for the details below get no answer.
     const [attestation, balance] = await Promise.all([
       read('claimed', [key]),
       pub.readContract({ address: deployment.token, abi: tokenAbi, functionName: 'balanceOf', args: [result.memo.payee] }),
-    ])
-    item.paid = attestation
+    ].map((asked) => asked.catch(() => undefined)))
+    item.paid = attestation ?? hash
+    const unread = 'could not be read just now; open the receipt again to see it'
     const still = current === item
     if (still) $('pay').textContent = 'Already reimbursed'
     batchOutdated()
@@ -957,8 +961,8 @@ async function reimburse() {
       el('p', { className: 'good', textContent: still ? 'Reimbursed once.' : `Reimbursed once: the receipt that was on screen when you pressed Reimburse (txid ${short(receipt.txid)}).` }),
       el('dl', {},
         el('dt', { textContent: deployment.local ? `Transaction (${place()})` : 'Transaction' }), el('dd', {}, explorer('tx', hash)),
-        el('dt', { textContent: 'BNB Attestation Service record' }), el('dd', { textContent: attestation }),
-        el('dt', { textContent: 'Payee balance' }), el('dd', { textContent: `${formatUnits(balance, 6)} tUSD (valueless demo token)` }),
+        el('dt', { textContent: 'BNB Attestation Service record' }), el('dd', { textContent: attestation ?? unread }),
+        el('dt', { textContent: 'Payee balance' }), el('dd', { textContent: balance === undefined ? unread : `${formatUnits(balance, 6)} tUSD (valueless demo token)` }),
       ), ...(still ? secondClaim() : []))
     await Promise.all([showLedger(), showBackstop()])
   } catch (e) {
@@ -1034,6 +1038,15 @@ async function startPracticeRun() {
   }
 }
 
+/** Opens the receipt of a …#r= link, once no replay is using the box. */
+function openLinked() {
+  const linked = location.hash.match(/#r=(.+)$/)?.[1]
+  if (!linked) return
+  if (busyCount) return setTimeout(openLinked, 200)
+  $('receipt').value = linked
+  openReceipt()
+}
+
 async function main() {
   config = await json('config.json').catch(() => null)
   if (!config?.merchants?.[0]?.address) throw new Error('Could not load the merchant list from config.json. Reload the page to try again.')
@@ -1093,8 +1106,9 @@ async function main() {
   }
   showLedger()
   memoPreview()
-  const linked = location.hash.match(/#r=(.+)$/)?.[1]
-  if (linked) { $('receipt').value = linked; openReceipt() }
+  openLinked()
+  // A second link pasted into the same tab changes only the part after #, which does not reload the page.
+  window.addEventListener('hashchange', openLinked)
   $('workflow').inert = false
   document.body.dataset.ready = '1'
 }

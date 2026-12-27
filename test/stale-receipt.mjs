@@ -59,6 +59,11 @@ async function open({ backstop } = {}) {
     if ([config.rpc, ...config.rpcFallbacks].some((u) => url.startsWith(u))) {
       const { id, method } = JSON.parse(req.postData())
       if (page.noReceipt && method === 'eth_getTransactionReceipt') return void json({ jsonrpc: '2.0', id, error: { code: -32000, message: 'the node is down' } })
+      if (page.mined && method === 'eth_getTransactionReceipt') {
+        page.failReads = true // the transaction is in; every contract read from here on gets no answer
+        return void json({ jsonrpc: '2.0', id, result: { status: '0x1', blockNumber: '0x0', transactionHash: `0x${'ab'.repeat(32)}`, logs: [] } })
+      }
+      if (page.failReads && method === 'eth_call') return void json({ jsonrpc: '2.0', id, error: { code: -32000, message: 'the node is down' } })
       const answer = () => json({ jsonrpc: '2.0', id, result: method === 'eth_chainId' ? '0x61' : `0x${'0'.repeat(backstop ? 256 : 64)}` })
       return void (page.holdRpc && method === 'eth_call' ? page.held.push(answer) : answer())
     }
@@ -214,6 +219,46 @@ test('a payment that was sent but cannot be confirmed is not called refused', as
   assert.doesNotMatch(said, /Refused/)
   assert.ok(said.includes(`0x${'ab'.repeat(32)}`))
   assert.equal((await state(page)).pay, 'off')
+})
+
+test('a payment that was mined stays "Reimbursed" when the reads after it get no answer', async () => {
+  const page = await open()
+  const { treasurer } = read('../web/deployment.testnet.json')
+  await page.evaluate((account) => {
+    window.ethereum = {
+      request: ({ method }) => {
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return Promise.resolve([account])
+        if (method === 'eth_chainId') return Promise.resolve('0x61')
+        if (method === 'wallet_switchEthereumChain') return Promise.resolve(null)
+        if (method === 'eth_sendTransaction') return Promise.resolve(`0x${'ab'.repeat(32)}`)
+        return Promise.reject(new Error(`not answered here: ${method}`))
+      },
+    }
+  }, treasurer)
+  await type(page, fx.receipt)
+  await page.click('#open')
+  await ready(page)
+  page.mined = true
+  await page.click('#pay')
+  await page.waitForFunction(() => /Reimbursed once|could not confirm|Refused/.test(document.getElementById('payResult').textContent), { timeout: 60000 })
+  const said = await page.$eval('#payResult', (n) => n.textContent)
+  assert.match(said, /Reimbursed once/)
+  assert.match(said, /could not be read just now/)
+  assert.doesNotMatch(said, /could not confirm|Refused/)
+  assert.ok(said.includes(`0x${'ab'.repeat(32)}`))
+  assert.equal((await state(page)).pay, 'off')
+  assert.deepEqual(page.errors, [])
+})
+
+test('a second #r= link in the same tab replaces the receipt on screen', async () => {
+  const page = await open()
+  await page.evaluate((r) => { location.hash = `r=${r}` }, fx.receipt)
+  await ready(page)
+  await page.evaluate((r) => { location.hash = `r=${r}xyz` }, fx.receipt)
+  await page.waitForFunction(() => /Receipt rejected/.test(document.getElementById('checks').textContent), { timeout: 30000 })
+  assert.equal(await page.$eval('#receipt', (n) => n.value), `${fx.receipt}xyz`)
+  assert.equal((await state(page)).pay, 'off')
+  assert.deepEqual(page.errors, [])
 })
 
 test('Copy link says whether it copied, and offers the link by hand when it could not', async () => {
