@@ -12,9 +12,9 @@
   <h1>Tearoff</h1>
   <p class="lede">Pay privately in shielded Zcash. Get paid back on BNB Chain. Show the treasurer one payment, not your wallet.</p>
   <p class="fine"><a href="https://github.com/chenyiheng162-byte/tearoff">Source code and README</a> · <a href="https://github.com/chenyiheng162-byte/tearoff/releases/download/v0.1.0/tearoff-demo.mp4">85-second video (MP4 download)</a></p>
-  <p id="mode" class="mode">Loading…</p>
+  <p id="mode" class="mode" role="status">Loading…</p>
   <div id="hero" hidden>
-    <button id="tour">Replay the whole flow (no wallet)</button>
+    <button id="tour" aria-live="polite">Replay the whole flow (no wallet)</button>
     <button id="example" class="ghost">Check a real Zcash testnet payment</button>
     <span class="fine">Replays a finished testnet payment and its reimbursement: every check runs again in your browser, and nothing new is paid.</span>
     <div id="practiceBox" hidden>
@@ -28,7 +28,7 @@
   <p class="fine">Testnet only. tUSD has no value. <span id="trust">The BNB contract does not verify Zcash: the treasurer, who is spending the money, opens the disclosed output in this browser.</span></p>
 </header>
 
-<main>
+<main id="workflow" inert>
 <section>
   <h2><span>1</span> Contributor</h2>
   <p>Pay the merchant from a shielded wallet, with this memo. It ties the payment to one pool and to your BNB address.</p>
@@ -39,18 +39,18 @@
   <button id="noirPayee" class="ghost small">Use my Noir Wallet BNB address</button>
   <label>Memo to send<code id="memo"></code></label>
   <div class="row">
-    <label class="narrow">Amount (TAZ)<input id="amount" value="0.01"></label>
+    <label class="narrow">Amount (TAZ)<input id="amount" inputmode="decimal" value="0.01"></label>
     <button id="noir" class="ghost">Pay with Noir Wallet</button>
   </div>
   <p class="fine" id="expected" aria-live="polite"></p>
-  <p class="fine" id="noirStatus">Noir Wallet buttons use @noir-wallet/sdk. The page was tested with the real extension up to finding it; address, key export and paying were tested against a mock only. No payment has been made with the real extension.</p>
+  <p class="fine" id="noirStatus" role="status">Noir Wallet buttons use @noir-wallet/sdk. The page was tested with the real extension up to finding it; address, key export and paying were tested against a mock only. No payment has been made with the real extension.</p>
   <hr>
   <label>Transaction id<input id="txid" spellcheck="false"></label>
   <button id="tearNoir">Tear off with Noir Wallet</button>
   <p class="fine">Asks Noir Wallet for your viewing key. That key can see the whole account; this page holds it for one derivation, in your browser, and drops it.</p>
   <label>Or paste a unified full viewing key (testnet)<input id="ufvk" type="password" autocomplete="off" spellcheck="false" placeholder="uviewtest1…"></label>
   <button id="tear" class="ghost">Tear off the receipt</button>
-  <button id="exampleKey" class="ghost small">Fill in the throwaway example key</button>
+  <button id="exampleKey" class="ghost small" hidden>Fill in the throwaway example key</button>
   <div id="receipts"></div>
 </section>
 
@@ -102,10 +102,10 @@
 
 <section id="backstop" class="wide" hidden>
   <h2><span>3</span> No answer from the treasurer?</h2>
-  <p>Then a contract on BNB Chain checks the payment. It is given the Zcash block and the receipt, and works everything out itself: the block's proof of work, the transaction in it, and what that one shielded output paid, to whom and with which memo. The treasurer then has <b id="backstopWait">a fixed time</b> to object in public. If they stay silent, the payout goes through.</p>
+  <p>A BNB Chain contract checks the Zcash block’s proof of work and uses the receipt to verify the payment, merchant and memo. Once a claim opens, the treasurer has <b id="backstopWait">a fixed time</b> to object in public. If that time passes without an objection, anyone can trigger the payout. If the pool already reimbursed the payment, the claim closes with no second payment.</p>
   <p id="backstopLent" class="fine"><b>Not deployed on the public testnet yet.</b> For the check below, a public BSC testnet node is handed the contract's bytecode for one read-only call and runs it on the real Zcash bytes. Nothing is stored on chain, and a claim cannot be opened there; <b>Be the treasurer yourself</b>, at the top, runs the whole path on a practice copy in this tab.</p>
   <button id="contractCheck">Let the contract check this receipt (free, nothing sent)</button>
-  <p class="fine">Uses the receipt in step 2, or the example if that is empty. <span id="checkWhere">The BNB Chain server that runs the check sees the receipt.</span></p>
+  <p class="fine">Uses the receipt in step 2, or the example if available and the box is empty. <span id="checkWhere">The BNB Chain server that runs the check sees the receipt.</span></p>
   <div id="backstopResult" aria-live="polite"></div>
   <p id="backstopState"></p>
   <div id="backstopOpen" hidden>

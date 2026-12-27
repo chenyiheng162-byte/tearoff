@@ -43,7 +43,7 @@ const short = (s) => `${s.slice(0, 10)}…${s.slice(-8)}`
 const errorText = (e) => (e instanceof BaseError ? e.shortMessage + (e.walk((x) => x.data?.errorName)?.data?.errorName ? ` (${e.walk((x) => x.data?.errorName).data.errorName})` : '') : e.message)
 const errorName = (e) => e?.walk?.((x) => x.data?.errorName)?.data?.errorName
 
-let config, deployment, core
+let config, deployment, core, example
 
 async function json(url) {
   const res = await fetch(url, { cache: 'no-store' })
@@ -131,6 +131,11 @@ function setBusy(on) {
   $('backstopPay').disabled = $('backstopPay').hidden
   $('objectSend').disabled = $('backstopObject').hidden
 }
+// A pending wallet or batch request can finish while the replay still holds the controls.
+function setControlDisabled(id, disabled) {
+  if (busyCount) busySaved.set(id, disabled)
+  else $(id).disabled = disabled
+}
 async function withBusy(run) {
   setBusy(true)
   try { return await run() } finally { setBusy(false) }
@@ -143,6 +148,7 @@ const guarded = (fn) => (...args) => (busyCount ? undefined : fn(...args))
 /** EIP-55: mixed case carries a checksum, one case carries none. A warning, never a block: the address is the contributor's to judge. */
 function payeeState(payee) {
   if (!/^0x[0-9a-fA-F]{40}$/.test(payee)) return { ok: false, why: payee ? 'That is not a BNB Chain address yet: 0x plus 40 hex characters.' : '' }
+  if (/^0x0{40}$/.test(payee)) return { ok: false, why: 'The pool cannot pay the zero address. Enter your BNB Chain address.' }
   const hex = payee.slice(2)
   if (hex === hex.toLowerCase() || hex === hex.toUpperCase()) {
     return { ok: true, why: `Warning: no EIP-55 checksum (all ${hex === hex.toLowerCase() ? 'lower' : 'upper'} case), so a typo cannot be caught. Compare every character with your wallet before paying. With its checksum this address is ${getAddress(payee)}.` }
@@ -151,6 +157,21 @@ function payeeState(payee) {
     return { ok: true, why: `Warning: the EIP-55 checksum in this address does not match, so a character may be wrong. Copy it from your wallet again before paying; with a matching checksum it would be ${getAddress(payee)}.` }
   }
   return { ok: true, why: 'EIP-55 checksum ok.' }
+}
+
+// Check precision before parseUnits, which rounds extra digits. Preview and send use the same quote.
+function paymentQuote() {
+  const amount = $('amount').value.trim()
+  if (!/^(?:\d+(?:\.\d{0,8})?|\.\d{1,8})$/.test(amount) || parseUnits(amount, 8) === 0n) {
+    return { error: 'Enter the amount in TAZ first. Use a positive number with at most 8 decimals.' }
+  }
+  const reimbursement = quote(parseUnits(amount, 8), deployment.tokensPerZec)
+  if (!reimbursement) return { error: 'This amount is too small for a reimbursement. Enter a larger amount.' }
+  const cap = BigInt(deployment.maxPerClaim)
+  if (reimbursement > cap) {
+    return { error: `Warning: ${amount} TAZ at this rate is ${formatUnits(reimbursement, 6)} tUSD, over the pool cap of ${formatUnits(cap, 6)} tUSD per claim. This payment cannot be reimbursed at all. Enter a smaller amount.` }
+  }
+  return { amount, reimbursement }
 }
 
 function memoPreview() {
@@ -162,17 +183,8 @@ function memoPreview() {
     : state.why || 'The reimbursement will go to the address you enter here. Check it before paying: a shielded payment cannot be taken back.'
   // What this payment should come back as, at the pool's own rate and cap, before any money moves.
   if (!deployment) { $('expected').textContent = ''; return }
-  let zatoshi
-  try { zatoshi = parseUnits($('amount').value.trim() || '0', 8) } catch { zatoshi = undefined }
-  if (zatoshi === undefined || zatoshi <= 0n) {
-    $('expected').textContent = 'Enter the amount in TAZ to see what it should be reimbursed as.'
-    return
-  }
-  const amount = quote(zatoshi, deployment.tokensPerZec)
-  const cap = BigInt(deployment.maxPerClaim)
-  $('expected').textContent = amount > cap
-    ? `Warning: ${$('amount').value.trim()} TAZ at this rate is ${formatUnits(amount, 6)} tUSD, over the pool cap of ${formatUnits(cap, 6)} tUSD per claim. Paying that much cannot be reimbursed in full.`
-    : `Paying ${$('amount').value.trim()} TAZ should be reimbursed as ${formatUnits(amount, 6)} tUSD${state.ok ? ` to ${payee}` : ''}.`
+  const { amount, reimbursement, error } = paymentQuote()
+  $('expected').textContent = error ?? `Paying ${amount} TAZ should be reimbursed as ${formatUnits(reimbursement, 6)} tUSD${state.ok ? ` to ${payee}` : ''}.`
 }
 
 function noirWallet() {
@@ -191,41 +203,50 @@ async function noirTestnet(wallet) {
   if (account?.shielded?.startsWith('u1')) throw new Error('Noir Wallet is on mainnet. Switch it to Testnet Mode; this demo is testnet only.')
 }
 
-async function payWithNoir() {
-  const out = $('noirStatus')
+// An address lookup and a payment must not overlap or replace each other's status.
+async function askNoir(run) {
+  if ($('noir').disabled) return
+  $('noir').disabled = $('noirPayee').disabled = true
+  $('amount').readOnly = $('payee').readOnly = true
   try {
-    const wallet = noirWallet()
-    const memo = $('memo').textContent
-    const payee = $('payee').value.trim()
-    const state = payeeState(payee)
-    if (!memo.startsWith('tearoff1:') || !state.ok) throw new Error('Enter your BNB Chain address first.')
-    out.textContent = `Paying ${$('amount').value} TAZ to ${config.merchants[0].label}. The memo names payee ${payee}, so the reimbursement will go to that address. ${state.why} Waiting for Noir Wallet: unlock it and answer its window.`
-    await noirTestnet(wallet)
-    const txid = await wallet.zcash.sendTransaction({
-      to: config.merchants[0].address, amount: $('amount').value, memo, fundingSource: 'shielded',
-    })
-    $('txid').value = txid
-    dropReceipts()
-    out.textContent = `Broadcast ${txid}. Next: Tear off with Noir Wallet, below. A block takes about 75 seconds.`
+    await run(noirWallet(), $('noirStatus'))
   } catch (e) {
-    out.textContent = errorText(e)
+    $('noirStatus').textContent = errorText(e)
+  } finally {
+    setControlDisabled('noir', false)
+    setControlDisabled('noirPayee', false)
+    $('amount').readOnly = $('payee').readOnly = false
   }
 }
 
-async function payeeFromNoir() {
-  try {
-    const evm = noirWallet().ethereum
-    if (!evm) throw new Error('This Noir Wallet has no BNB Chain account enabled. Type the address instead.')
-    $('noirStatus').textContent = 'Waiting for Noir Wallet: unlock it and answer its window.'
-    const [account] = await evm.request({ method: 'eth_requestAccounts' })
-    if (!account) throw new Error('This Noir Wallet gave no BNB Chain account. Type the address instead.')
-    $('payee').value = account
-    memoPreview()
-    $('noirStatus').textContent = 'BNB address taken from Noir Wallet.'
-  } catch (e) {
-    $('noirStatus').textContent = errorText(e)
-  }
-}
+const payWithNoir = () => askNoir(async (wallet, out) => {
+  const payee = $('payee').value.trim()
+  const state = payeeState(payee)
+  if (!deployment) throw new Error('No reimbursement pool is deployed here. Nothing was sent.')
+  if (!state.ok) throw new Error(state.why || 'Enter your BNB Chain address first.')
+  const { amount, error } = paymentQuote()
+  if (error) throw new Error(`${error} Nothing was sent.`)
+  const memo = memoFor(deployment.pool, payee)
+  out.textContent = `Paying ${amount} TAZ to ${config.merchants[0].label}. The memo names payee ${payee}. ${state.why} Waiting for Noir Wallet. Unlock it and answer its window.`
+  await noirTestnet(wallet)
+  const txid = await wallet.zcash.sendTransaction({
+    to: config.merchants[0].address, amount, memo, fundingSource: 'shielded',
+  })
+  $('txid').value = txid
+  dropReceipts()
+  out.textContent = `Broadcast ${txid}. Next: Tear off with Noir Wallet, below. A block takes about 75 seconds.`
+})
+
+const payeeFromNoir = () => askNoir(async (wallet, out) => {
+  const evm = wallet.ethereum
+  if (!evm) throw new Error('This Noir Wallet has no BNB Chain account enabled. Type the address instead.')
+  out.textContent = 'Waiting for Noir Wallet: unlock it and answer its window.'
+  const [account] = await evm.request({ method: 'eth_requestAccounts' })
+  if (!account) throw new Error('This Noir Wallet gave no BNB Chain account. Type the address instead.')
+  $('payee').value = account
+  memoPreview()
+  out.textContent = 'BNB address taken from Noir Wallet.'
+})
 
 let receiptsRun = 0
 
@@ -245,7 +266,7 @@ async function makeReceipts(ufvkSource) {
     if (!/^[0-9a-f]{64}$/.test(txid)) throw new Error('Enter the 64-character Zcash transaction id of your payment.')
     const ufvk = used = await ufvkSource()
     if (run !== receiptsRun) return
-    if (!ufvk) throw new Error('Enter the viewing key of the wallet that paid, or load the example key.')
+    if (!ufvk) throw new Error('Enter the viewing key of the wallet that paid.' + (example ? ' You can also load the example key.' : ''))
     box.replaceChildren(el('p', { textContent: 'Fetching the transaction…' }))
     const { raw } = await transaction(txid)
     if (run !== receiptsRun) return
@@ -432,7 +453,7 @@ const backstopRow = (label, detail) => el('li', { className: 'ok' }, el('b', { t
 
 async function needReceipt() {
   if (!current) {
-    if (!$('receipt').value.trim()) $('receipt').value = (await json('example.json')).receipt
+    if (!$('receipt').value.trim() && example) $('receipt').value = example.receipt
     await openReceipt()
   }
   if (!current) throw new Error('This receipt does not open; see step 2.')
@@ -443,6 +464,7 @@ async function runContractCheck() {
   $('contractCheck').disabled = true
   let item
   try {
+    if (!example && !$('receipt').value.trim()) return backstopSay('Paste a receipt in step 2 first.')
     backstopSay(el('p', { textContent: 'Handing the Zcash block and transaction to the contract…' }))
     item = await needReceipt()
     const seen = await contractCheck(item)
@@ -467,22 +489,22 @@ async function runContractCheck() {
 }
 
 /** Where a claim without the treasurer stands, and the one thing each side can do about it. */
-async function showBackstop() {
+async function showBackstop(knownClaim) {
   if (!deployment?.backstop) return
   try {
-    await showClaim()
+    await showClaim(knownClaim)
   } catch (e) {
     // The receipt itself is fine; only this part could not be read.
     $('backstopState').textContent = `The backstop could not be read just now: the BNB Chain RPC did not answer (${errorText(e)}). Wait a minute and open the receipt again.`
   }
 }
 
-async function showClaim() {
+async function showClaim(knownClaim) {
   const box = $('backstopState')
   $('backstopOpen').hidden = $('backstopPay').hidden = $('backstopObject').hidden = true
   const item = current
   if (!item) return box.replaceChildren()
-  const claim = await backstopClaim(await claimKey(item.receipt))
+  const claim = knownClaim ?? await backstopClaim(await claimKey(item.receipt))
   if (current !== item) return
   current.claim = claim
   // The practice copy has one payment: when its story is over, offer a new one for the ending not seen yet.
@@ -494,6 +516,7 @@ async function showClaim() {
     $('openClaim').disabled = false
   } else if (claim.state === 'waiting') {
     const due = Number((await publicClient().getBlock()).timestamp) >= claim.payableAt
+    if (current !== item) return
     box.textContent = `Claim open: ${formatUnits(claim.amount, 6)} tUSD to ${claim.payee}. ` +
       (current.paid ? 'The treasurer has reimbursed it since, so this claim will pay nothing; triggering it only frees the money set aside.'
         : due ? 'The time to object is over; anyone can trigger the payout.' : `The treasurer can object until ${utc(claim.payableAt)}; after that anyone can trigger the payout.`) +
@@ -552,11 +575,15 @@ async function backstopSend(button, functionName, argsOf, signer = anySigner) {
     const released = functionName === 'pay' && BigInt(await read('claimed', args)) > 0n
     const done = released ? 'Closed without paying: the treasurer had already reimbursed this payment. It was paid once.' : { open: 'Claim opened. The contract checked the Zcash payment itself; the treasurer was not involved.',
       pay: 'Settled without the treasurer.', object: 'Objection recorded.' }[functionName]
+    if (functionName === 'pay') batchOutdated()
     backstopSay(el('p', { className: 'good', textContent: done }),
       el('dl', {}, el('dt', { textContent: deployment.local ? `Transaction (${place()})` : 'Transaction' }), el('dd', {}, explorer('tx', hash))))
     await Promise.all([openReceipt(), showLedger()])
   } catch (e) {
-    if (sent) backstopSay(...unconfirmed(sent, e))
+    if (sent) {
+      if (functionName === 'pay') batchOutdated(true)
+      backstopSay(...unconfirmed(sent, e))
+    }
     // The receipt that was pressed for has left the box: what is in it now is not opened on the visitor's behalf.
     else if (pressedFor && $('receipt').value.trim() !== pressedFor) {
       backstopSay(el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
@@ -622,21 +649,29 @@ async function inspect(receipt, tx) {
   // Without a deployment there is no pool to compare the memo with; that row is marked, not failed.
   const result = checks({ receipt, opened, height: tx.height, tip: tx.tip, deployment: deployment ?? {}, merchants: config.merchants, minConfirmations: config.minConfirmations })
 
-  let amount, paid, poolError
+  let amount, paid, poolError, claim
   const chainCheck = await onChain(receipt, tx)
   const rows = [...result.rows, ...chainCheck.rows]
   if (deployment) {
     try {
       amount = quote(opened.zatoshi, deployment.tokensPerZec)
-      const uid = await read('claimed', [await claimKey(receipt)])
+      const key = await claimKey(receipt)
+      const uid = await read('claimed', [key])
       if (BigInt(uid) > 0n) paid = uid
+      // A backstop payout has no pool record. All views need the same answer before quoting a balance due.
+      else try {
+        claim = await backstopClaim(key)
+      } catch (e) {
+        rows.push({ ok: false, unavailable: true, label: 'Backstop on BNB Chain',
+          detail: `The backstop could not be read. Try again in a minute. ${errorText(e)}` })
+      }
       rows.push({ ok: amount > 0n && amount <= BigInt(deployment.maxPerClaim), label: 'Within the pool cap on BNB Chain', detail: `${formatUnits(amount, 6)} tUSD, cap ${formatUnits(BigInt(deployment.maxPerClaim), 6)}` })
     } catch (e) {
       poolError = `BNB Chain RPC not reachable (${errorText(e)}). Wait a minute, or try another network connection, then open the receipt again.`
       rows.push({ ok: false, label: 'Pool on BNB Chain', detail: poolError })
     }
   }
-  return { opened, result, rows, amount, paid, poolError, chain: chainCheck.facts }
+  return { opened, result, rows, amount, paid, poolError, claim, chain: chainCheck.facts }
 }
 
 /** Which check the screen is waiting for, and the receipt that step 3's answers on screen are about. */
@@ -665,12 +700,12 @@ async function openReceipt() {
   const run = dropReceipt()
   shownFor = $('receipt').value.trim()
   try {
-    if (!$('receipt').value.trim()) throw new Error('Paste a receipt first, or press the example button at the top.')
+    if (!$('receipt').value.trim()) throw new Error('Paste a receipt first.' + (example ? ' You can also press the example button at the top.' : ''))
     const receipt = decodeReceipt(unlinked($('receipt').value))
     list.replaceChildren(el('li', { textContent: 'Fetching the transaction…' }))
     const tx = await transaction(receipt.txid)
     if (run !== openRun) return
-    const { opened, result, rows, amount, paid, poolError, chain: facts } = await inspect(receipt, tx)
+    const { opened, result, rows, amount, paid, poolError, claim, chain: facts } = await inspect(receipt, tx)
     if (run !== openRun) return
 
     list.replaceChildren(...rows.map((r) =>
@@ -680,18 +715,17 @@ async function openReceipt() {
     $('seenMemo').textContent = opened.memo || '(none)'
     $('seen').hidden = false
     showHandCheck(receipt, facts)
-    current = { receipt, opened, result, amount, raw: tx.raw, paid, rows, facts, poolError }
+    current = { receipt, opened, result, amount, raw: tx.raw, paid, rows, facts, poolError, claim }
     if (paid) {
       $('pay').textContent = 'Already reimbursed'
       await showRecord(paid, receipt, opened, facts)
     } else if (deployment) {
-      const claim = await backstopClaim(await claimKey(receipt))
-      if (run !== openRun) return
-      $('pay').disabled = !rows.every((r) => r.ok) || claim.state === 'paid'
+      if (!claim) return // The lookup failed. Its row explains why Reimburse stays disabled.
+      $('pay').disabled = busyCount > 0 || !rows.every((r) => r.ok) || claim.state === 'paid'
       if (claim.state === 'paid') $('pay').textContent = 'Already paid through the backstop'
       else if (amount !== undefined) $('pay').textContent = `Reimburse ${formatUnits(amount, 6)} tUSD${claim.state === 'objected' ? ' (claim objected)' : ''}`
     }
-    await showBackstop()
+    await showBackstop(claim)
   } catch (e) {
     if (run !== openRun) return
     const unreachable = /lightwalletd|full node|RPC|fetch/i.test(errorText(e))
@@ -717,7 +751,7 @@ async function batchRow({ line, text }, fetched) {
     return { ...row, status: 'unchecked', reason: `transaction not fetched: ${errorText(e)}` }
   }
   try {
-    const { opened, result, rows, amount, paid, poolError } = await inspect(receipt, tx)
+    const { opened, result, rows, amount, paid, poolError, claim } = await inspect(receipt, tx)
     Object.assign(row, {
       merchant: result.merchant?.label ?? opened.address, memo: opened.memo, payee: result.memo?.payee,
       zatoshi: opened.zatoshi, amount_taz: zec(opened.zatoshi),
@@ -727,7 +761,9 @@ async function batchRow({ line, text }, fetched) {
     const failed = rows.filter((r) => !r.ok && !r.na)
     if (failed.length && failed.every((r) => r.unavailable)) return { ...row, status: 'unchecked', reason: failed.map((r) => r.detail).join('; ') }
     if (failed.length) return { ...row, status: 'rejected', reason: failed.map((r) => `${r.label}: ${r.detail}`).join('; ') }
-    return { ...row, status: paid ? 'reimbursed' : 'valid', reason: '', bas_record: paid }
+    if (paid) return { ...row, status: 'reimbursed', reason: '', bas_record: paid }
+    if (claim?.state === 'paid') return { ...row, status: 'reimbursed', reason: 'paid through the backstop' }
+    return { ...row, status: 'valid', reason: '' }
   } catch (e) {
     return { ...row, status: 'rejected', reason: errorText(e) }
   }
@@ -741,15 +777,15 @@ function clearBatch() {
   $('batchList').replaceChildren()
   $('batchCsv').hidden = true
   $('batchCsv').removeAttribute('href')
-  $('batchCheck').disabled = false
+  setControlDisabled('batchCheck', false)
 }
 
 /** A payment makes the statuses above it out of date, so the old CSV is withdrawn until the next check. */
-function batchOutdated() {
-  if ($('batchCsv').hidden) return
-  $('batchCsv').hidden = true
-  $('batchCsv').removeAttribute('href')
-  $('batchSummary').textContent = 'A receipt was reimbursed after this check. Press Check all again for current totals and a CSV.'
+function batchOutdated(unconfirmed = false) {
+  if ($('batchCsv').hidden && !(busyCount ? busySaved.get('batchCheck') : $('batchCheck').disabled)) return
+  clearBatch() // Also invalidate any check still running when the payment went through.
+  const why = unconfirmed ? 'A payout was sent but could not be confirmed.' : 'A receipt was reimbursed after this check.'
+  $('batchSummary').textContent = `${why} Press Check all again for current totals and a CSV.`
 }
 
 async function checkBatch() {
@@ -759,7 +795,7 @@ async function checkBatch() {
   const entries = splitReceipts($('batch').value)
   if (!entries.length) return say('Paste one receipt per line first.')
   if (entries.length > BATCH_LIMIT) return say(`Too many receipts: ${entries.length}. Check at most ${BATCH_LIMIT} at a time.`)
-  $('batchCheck').disabled = true
+  setControlDisabled('batchCheck', true)
   const fetched = new Map()
   const checked = []
   for (const entry of entries) {
@@ -776,14 +812,14 @@ async function checkBatch() {
   $('batchList').replaceChildren(...rows.map((r) => el('li', { className: r.status },
     el('b', { textContent: `Line ${r.line}: ${STATUS[r.status]}` }),
     el('span', { textContent: [r.amount_taz && `${r.amount_taz} TAZ`, r.merchant && (r.merchant.length > 60 ? short(r.merchant) : r.merchant), r.reason].filter(Boolean).join(' · ') }),
-    ...(r.status === 'valid' || r.status === 'reimbursed' ? [el('button', { className: 'ghost small', textContent: 'Open above', onclick: () => {
+    ...(r.status === 'valid' || r.status === 'reimbursed' ? [el('button', { className: 'ghost small', textContent: 'Open above', onclick: guarded(() => {
       $('receipt').value = r.text
       openReceipt()
       $('receipt').scrollIntoView({ behavior: 'smooth', block: 'start' })
-    } })] : []))))
+    }) })] : []))))
   $('batchCsv').href = `data:text/csv;charset=utf-8,${encodeURIComponent('\uFEFF' + toCsv(rows))}`
   $('batchCsv').hidden = false
-  $('batchCheck').disabled = false
+  setControlDisabled('batchCheck', false)
 }
 
 /** The whole flow on the published example, step by step, with each result checked before it is shown. */
@@ -791,6 +827,8 @@ const tour = (example) => withBusy(() => tourRun(example))
 async function tourRun(example) {
   const list = $('steps')
   const step = (text) => list.append(el('li', { textContent: text }))
+  const label = $('tour').textContent
+  $('tour').textContent = 'Replaying the testnet payment…'
   delete list.dataset.done
   list.replaceChildren()
   try {
@@ -819,6 +857,7 @@ async function tourRun(example) {
       step(`BNB Chain: ${place()} already reimbursed this output once, and the BNB Attestation Service record matches the receipt.`)
       step(`Second claim, simulated from the treasurer address (nothing sent): ${await trySecondClaim(current)}`)
     } else if (paid) step('BNB Chain: this output was already reimbursed, but the BNB Attestation Service record could not be matched against the receipt just now (the BNB Chain RPC did not answer in full). Wait a minute and replay.')
+    else if (current.claim?.state === 'paid') step('BNB Chain: this output was already paid through the backstop.')
     // Not $('pay').disabled: the tour itself holds that button off until it finishes.
     else if (rows.every((r) => r.ok)) step('BNB Chain: not reimbursed yet; the Reimburse button under step 2 is live.')
     else if (unavailable) step('BNB Chain: whether this output was reimbursed could not be checked just now, because a server did not answer. That is not a failed check of the payment; wait a minute and replay.')
@@ -828,7 +867,7 @@ async function tourRun(example) {
       // One busy public server must not hide the steps that did work.
       const seen = await contractCheck(current).catch(() => undefined)
       if (!seen) step('BNB Chain, on its own: the contract could not be asked just now (network or rate limit); try step 3 in a minute.')
-      else step(`BNB Chain, on its own: the backstop contract ${deployment.backstop ? '' : '(not deployed yet, so its bytecode was lent to a BSC testnet node for this one read) '}was handed the Zcash block and checked its proof of work, opened that one shielded output and read ${zec(seen.zatoshi)} TAZ for ${short(seen.payee)}. If a treasurer never answers, that is enough to get paid.`)
+      else step(`BNB Chain, on its own: the backstop contract ${deployment.backstop ? '' : '(not deployed yet, so its bytecode was lent to a BSC testnet node for this one read) '}was handed the Zcash block and checked its proof of work, opened that one shielded output and read ${zec(seen.zatoshi)} TAZ for ${short(seen.payee)}. ${deployment.backstop ? 'An open claim can be paid after the objection period if the treasurer does not object.' : 'This read-only check cannot pay a claim. Try the practice copy to open one.'}`)
     }
 
     const ock = receipt.ock.slice(0, -1) + (receipt.ock.endsWith('0') ? '1' : '0')
@@ -839,6 +878,7 @@ async function tourRun(example) {
   } catch (e) {
     list.append(el('li', { className: 'bad', textContent: `Stopped: ${errorText(e)}` }))
   } finally {
+    $('tour').textContent = label
     list.dataset.done = '1'
   }
 }
@@ -923,7 +963,7 @@ async function reimburse() {
     await Promise.all([showLedger(), showBackstop()])
   } catch (e) {
     // The button stays off after a send: opening the receipt again asks the pool first.
-    if (sent) { batchOutdated(); return out.replaceChildren(...unconfirmed(sent, e)) }
+    if (sent) { batchOutdated(true); return out.replaceChildren(...unconfirmed(sent, e)) }
     out.replaceChildren(el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
     const state = await refreshPayState(item, e)
     if (current === item && state === 'paid') {
@@ -981,7 +1021,6 @@ async function startPracticeRun() {
     for (const id of ['backstopOpen', 'backstopPay', 'backstopObject']) $(id).hidden = true
     showDeployment()
     memoPreview()
-    const example = await json('example.json')
     if (example) {
       showEvidence(example)
       $('receipt').value = example.receipt
@@ -996,9 +1035,14 @@ async function startPracticeRun() {
 }
 
 async function main() {
-  config = await json('config.json')
+  config = await json('config.json').catch(() => null)
+  if (!config?.merchants?.[0]?.address) throw new Error('Could not load the merchant list from config.json. Reload the page to try again.')
   deployment = (await json('deployment.local.json')) || (await json('deployment.testnet.json'))
-  core = await loadCore('tearoff.wasm')
+  try {
+    core = await loadCore('tearoff.wasm')
+  } catch {
+    throw new Error('Could not load the receipt checker (tearoff.wasm). Reload the page in a browser with WebAssembly support.')
+  }
   showDeployment()
   $('merchant').textContent = config.merchants[0]?.address ?? ''
   $('merchantName').textContent = config.merchants[0]?.label ?? ''
@@ -1023,32 +1067,35 @@ async function main() {
     $('receipt').value = v.slice(0, -1) + (v.endsWith('0') ? '1' : '0')
     openReceipt()
   }
-  const example = await json('example.json')
-  $('hero').hidden = !example
-  $('batchExample').hidden = !example
-  $('batchExample').onclick = () => {
-    const r = example.receipt
-    $('batch').value = [r, r, r.slice(0, -1) + (r.endsWith('0') ? '1' : '0')].join('\n')
-    checkBatch()
-  }
-  $('example').onclick = () => {
-    $('receipt').value = example.receipt
-    $('checks').scrollIntoView({ behavior: 'smooth', block: 'center' })
-    openReceipt()
-  }
-  if (example) {
+  example = await json('example.json').catch(() => null)
+  if (!example?.txid || !example.ufvk || !example.receipt) {
+    example = null
+    $('mode').textContent += ' The example is unavailable. Paste your own receipt in step 2 or reload to retry.'
+  } else {
+    $('hero').hidden = $('batchExample').hidden = $('exampleKey').hidden = false
+    $('batchExample').onclick = () => {
+      const r = example.receipt
+      $('batch').value = [r, r, r.slice(0, -1) + (r.endsWith('0') ? '1' : '0')].join('\n')
+      checkBatch()
+    }
+    $('example').onclick = () => {
+      $('receipt').value = example.receipt
+      $('checks').scrollIntoView({ behavior: 'smooth', block: 'center' })
+      openReceipt()
+    }
     $('tour').onclick = () => tour(example)
+    $('exampleKey').onclick = () => {
+      dropReceipts()
+      $('txid').value = example.txid
+      $('ufvk').value = example.ufvk
+    }
     showEvidence(example)
-  }
-  $('exampleKey').onclick = () => {
-    dropReceipts()
-    $('txid').value = example.txid
-    $('ufvk').value = example.ufvk
   }
   showLedger()
   memoPreview()
   const linked = location.hash.match(/#r=(.+)$/)?.[1]
   if (linked) { $('receipt').value = linked; openReceipt() }
+  $('workflow').inert = false
   document.body.dataset.ready = '1'
 }
 
