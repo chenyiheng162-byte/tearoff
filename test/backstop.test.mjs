@@ -156,6 +156,15 @@ test('the treasurer objects in time: nothing is paid and the money is free again
   await refuses(send(stranger, 'pay', [key]), 'NotWaiting')
 })
 
+test('a claim the backstop cannot cover is not opened', async () => {
+  await fresh()
+  const [, , amount] = await check()
+  await send(treasurer, 'withdraw', [(await balance(backstop)) - amount + 1n]) // one unit short
+  await refuses(send(stranger, 'open', [proof, 0n]), 'NotFunded')
+  assert.equal((await claim()).state, 0)
+  assert.equal(await pub.readContract({ address: backstop, abi, functionName: 'reserved' }), 0n)
+})
+
 test('a payment the pool already reimbursed is never paid again', async () => {
   const slot = keccak256(encodeAbiParameters([{ type: 'bytes32' }, { type: 'uint256' }], [key, 0n]))
   const markPaid = () => anvil.setStorageAt({ address: pool, index: slot, value: toHex(1n, { size: 32 }) })
