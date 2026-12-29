@@ -32,6 +32,7 @@ export function fields(bytes) {
 export function firstMessage(body) {
   if (body.length >= 5 && body[0] === 0) {
     const len = new DataView(body.buffer, body.byteOffset + 1, 4).getUint32(0)
+    if (body.length < 5 + len) throw new Error('lightwalletd (the Zcash server that serves transactions) sent an incomplete reply. Wait a minute and try again.')
     return body.subarray(5, 5 + len)
   }
   const trailer = new TextDecoder().decode(body.subarray(5))
@@ -42,19 +43,26 @@ async function unary(base, method, message) {
   const frame = new Uint8Array(5 + message.length)
   new DataView(frame.buffer).setUint32(1, message.length)
   frame.set(message, 5)
-  let res
+  const unreachable = (e) => new Error(`lightwalletd (the Zcash server that serves transactions) could not be reached (${e.message}). Check your connection, wait a minute and try again.`)
+  let res, body
   try {
     res = await fetch(base + SERVICE + method, {
       method: 'POST',
       headers: { 'content-type': 'application/grpc-web+proto', 'x-grpc-web': '1' },
       body: frame,
+      signal: AbortSignal.timeout(30_000), // a server that never answers must not leave the page waiting for good
     })
   } catch (e) {
-    throw new Error(`lightwalletd (the Zcash server that serves transactions) could not be reached (${e.message}). Check your connection, wait a minute and try again.`)
+    throw unreachable(e)
   }
   if (!res.ok) throw new Error(`lightwalletd (the Zcash server that serves transactions) answered HTTP ${res.status}. Wait a minute and try again.`)
   if (res.headers.get('grpc-status') > '0') throw new Error(`lightwalletd: ${decodeURIComponent(res.headers.get('grpc-message') || 'gRPC error')}`)
-  return firstMessage(new Uint8Array(await res.arrayBuffer()))
+  try {
+    body = new Uint8Array(await res.arrayBuffer())
+  } catch (e) {
+    throw unreachable(e)
+  }
+  return firstMessage(body)
 }
 
 export const hexToBytes = (h) => Uint8Array.from(h.match(/../g) || [], (x) => parseInt(x, 16))
