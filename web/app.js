@@ -50,6 +50,16 @@ async function json(url) {
   return res.ok ? res.json() : null
 }
 
+/** The public testnet addresses. null only when the file is not there: a failed read must not pass for "no pool". */
+async function testnetDeployment() {
+  try {
+    const res = await fetch('deployment.testnet.json', { cache: 'no-store' })
+    if (res.status === 404) return null
+    if (res.ok) return await res.json()
+  } catch {}
+  throw new Error('Could not load the BNB pool addresses from deployment.testnet.json. Reload the page to try again.')
+}
+
 function chain() {
   return defineChain({
     id: 97, name: 'BSC testnet',
@@ -1060,7 +1070,7 @@ function openLinked() {
 async function main() {
   config = await json('config.json').catch(() => null)
   if (!config?.merchants?.[0]?.address) throw new Error('Could not load the merchant list from config.json. Reload the page to try again.')
-  deployment = (await json('deployment.local.json')) || (await json('deployment.testnet.json'))
+  deployment = (await json('deployment.local.json')) || (await testnetDeployment())
   try {
     core = await loadCore('tearoff.wasm')
   } catch {

@@ -54,6 +54,7 @@ async function open({ backstop = false } = {}) {
     const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }
     const json = (body, status = 200) => req.respond({ status, headers, contentType: 'application/json', body: JSON.stringify(body) })
     if (page.missing && url === new URL(page.missing, web.url).href) return void json({}, 404)
+    if (page.failing && url === new URL(page.failing, web.url).href) return void json({}, 503)
     if (page.holdPractice && url.endsWith('/practice.json')) {
       return void page.held.push(() => req.respond({ status: 404, headers, body: 'not found' }))
     }
@@ -388,6 +389,18 @@ test('a missing example leaves manual checks usable and gives a next step', asyn
   await page.click('#contractCheck')
   await waitText(page, '#backstopResult', /Paste a receipt/)
   await openExample(page)
+  assert.deepEqual(page.errors, [])
+})
+
+test('a pool address file that cannot be read is not reported as "no pool deployed"', async () => {
+  const page = await open()
+  page.failing = 'deployment.testnet.json'
+  await page.reload()
+  await waitText(page, '#mode', /Could not start/)
+  const message = await text(page, '#mode')
+  assert.match(message, /deployment\.testnet\.json.*[Rr]eload/)
+  assert.doesNotMatch(message, /not deployed/)
+  assert.equal(await page.$eval('main', (n) => n.inert), true)
   assert.deepEqual(page.errors, [])
 })
 
