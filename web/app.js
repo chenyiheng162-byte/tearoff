@@ -136,7 +136,7 @@ function setBusy(on) {
   if (--busyCount > 0) return
   for (const id of BUSY_IDS) $(id).disabled = busySaved.get(id)
   // These four follow the state the flow left behind, not the state it found.
-  $('pay').disabled = !(current && !current.paid && !sending() && current.rows?.every((r) => r.ok) && current.claim?.state !== 'paid')
+  $('pay').disabled = !(current && !current.paid && !current.held && !sending() && current.rows?.every((r) => r.ok) && current.claim?.state !== 'paid')
   $('openClaim').disabled = $('backstopOpen').hidden
   $('backstopPay').disabled = $('backstopPay').hidden
   $('objectSend').disabled = $('backstopObject').hidden
@@ -322,6 +322,8 @@ let current
 /** Receipts whose Reimburse is under way, with the deployment it was sent to. Reopening one must not arm the button again. */
 const paying = new Map()
 const sending = () => Boolean(current) && paying.get(encodeReceipt(current.receipt)) === deployment
+/** How the last Reimburse of a receipt ended, when it has to stay off: a reading begun before that end must not arm it. */
+const ended = new Map()
 
 const read = (functionName, args = []) => publicClient().readContract({ address: deployment.pool, abi: poolAbi, functionName, args })
 const explorer = (kind, value) => (deployment.local || !value ? el('span', { textContent: value }) :
@@ -728,6 +730,7 @@ async function openReceipt() {
     if (!$('receipt').value.trim()) throw new Error('Paste a receipt first.' + (example ? ' You can also press the example button at the top.' : ''))
     const receipt = decodeReceipt(unlinked($('receipt').value))
     list.replaceChildren(el('li', { textContent: 'Fetching the transaction…' }))
+    const id = encodeReceipt(receipt), endedBefore = ended.get(id)
     const tx = await transaction(receipt.txid)
     if (run !== openRun) return
     const { opened, result, rows, amount, paid, poolError, claim, chain: facts } = await inspect(receipt, tx)
@@ -753,6 +756,12 @@ async function openReceipt() {
         $('pay').disabled = true
         $('pay').textContent = 'Reimbursing…'
         $('payResult').replaceChildren(el('p', { textContent: 'A reimbursement for this receipt is still being sent from this page. Reimburse stays off until it ends.' }))
+      }
+      const end = ended.get(id)
+      if (end !== endedBefore && end.deployment === deployment) {
+        current.held = true
+        $('pay').disabled = true
+        $('pay').textContent = end.text
       }
     }
     await showBackstop(claim)
@@ -930,7 +939,7 @@ async function refreshPayState(item, failure) {
   if (current !== item) return 'stale'
   const terminalPool = errorName(failure) === 'AlreadyClaimed'
   const terminalBackstop = /backstop already paid/.test(errorText(failure))
-  const settle = (text) => { $('pay').textContent = text; $('pay').disabled = true; return 'paid' }
+  const settle = (text) => { item.held = true; $('pay').textContent = text; $('pay').disabled = true; return 'paid' }
   try {
     const key = await claimKey(item.receipt)
     const [uid, claim] = await Promise.all([read('claimed', [key]), backstopClaim(key)])
@@ -947,6 +956,7 @@ async function refreshPayState(item, failure) {
     if (current !== item) return 'stale'
     if (terminalPool) return settle('Already reimbursed')
     if (terminalBackstop) return settle('Already paid through the backstop')
+    item.held = true
     $('pay').disabled = true
     return 'unknown'
   }
@@ -958,9 +968,9 @@ async function reimburse() {
   const { receipt, opened, result, amount } = item
   const pressedFor = $('receipt').value.trim()
   $('pay').disabled = true
-  const id = encodeReceipt(receipt)
-  paying.set(id, deployment)
-  let sent, unsure = false
+  const id = encodeReceipt(receipt), target = deployment
+  paying.set(id, target)
+  let sent, unsure = false, off // the label Reimburse keeps when this end leaves it off
   try {
     out.replaceChildren(el('p', { textContent: 'Sending…' }))
     const wallet = await treasurerSigner()
@@ -984,6 +994,7 @@ async function reimburse() {
       pub.readContract({ address: deployment.token, abi: tokenAbi, functionName: 'balanceOf', args: [result.memo.payee] }),
     ].map((asked) => asked.catch(() => undefined)))
     item.paid = attestation ?? hash
+    off = 'Already reimbursed'
     const unread = 'could not be read just now; open the receipt again to see it'
     const still = current === item
     if (still) $('pay').textContent = 'Already reimbursed'
@@ -998,8 +1009,10 @@ async function reimburse() {
     await Promise.all([showLedger(), showBackstop()])
   } catch (e) {
     // The button stays off after a send: opening the receipt again asks the pool first.
-    if (sent) { unsure = true; batchOutdated(true); return out.replaceChildren(...about(pressedFor), ...unconfirmed(sent, e)) }
+    if (sent) { unsure = item.held = true; off = 'Reimburse'; batchOutdated(true); return out.replaceChildren(...about(pressedFor), ...unconfirmed(sent, e)) }
     out.replaceChildren(...about(pressedFor), el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
+    if (errorName(e) === 'AlreadyClaimed') off = 'Already reimbursed'
+    else if (/backstop already paid/.test(errorText(e))) off = 'Already paid through the backstop'
     const state = await refreshPayState(item, e)
     if (current === item && state === 'paid') {
       out.append(el('p', { className: 'fine', textContent: 'This output has already been paid, so Reimburse stays off. Open the receipt again to see the record.' }))
@@ -1008,6 +1021,7 @@ async function reimburse() {
     }
   } finally {
     paying.delete(id)
+    if (off) ended.set(id, { deployment: target, text: off })
     // The same receipt was reopened meanwhile: its button was held off, so say now where the payment stands.
     if (current && current !== item && encodeReceipt(current.receipt) === id) {
       // Mined: it is paid, whether or not the chain can be read just now.
@@ -1016,6 +1030,7 @@ async function reimburse() {
         $('pay').textContent = 'Already reimbursed'
         $('pay').disabled = true
       } else if (unsure || (await refreshPayState(current, new Error(''))) === 'unknown') {
+        current.held = true
         // Sent but unconfirmed, or unreadable, stays off: opening the receipt again asks the pool first.
         $('pay').textContent = 'Reimburse'
       }

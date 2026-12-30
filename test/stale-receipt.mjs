@@ -46,6 +46,7 @@ async function open({ backstop, holdLedger } = {}) {
     if (backstop && url.startsWith(web.url) && url.endsWith('/deployment.testnet.json')) {
       return void req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...read('../web/deployment.testnet.json'), backstop }) })
     }
+    if (page.noPracticeFile && url.endsWith('/practice.json')) return void req.respond({ status: 404, body: '' })
     if (url.startsWith(web.url)) return void req.continue()
     if (req.method() === 'OPTIONS') return void req.respond({ status: 204, headers })
     if (url.startsWith(config.lightwalletd)) {
@@ -371,6 +372,51 @@ test('a receipt reopened while its payment is being sent reads as paid once the 
   await settle()
   assert.equal((await state(page)).pay, 'off')
   assert.equal(await page.$eval('#pay', (b) => b.textContent), 'Already reimbursed')
+  assert.deepEqual(page.errors, [])
+})
+
+test('a reading taken before the payment was mined does not arm Reimburse again', async () => {
+  const page = await open()
+  await slowWallet(page, read('../web/deployment.testnet.json').treasurer)
+  await type(page, fx.receipt)
+  await page.click('#open')
+  await ready(page)
+  page.mined = page.keepReads = true
+  await page.click('#pay')
+  await page.waitForFunction(() => window.send, { timeout: 30000 })
+  await settle()
+  page.holdRpc = true
+  await page.click('#open') // the pool is asked while the payment is still not in
+  await held(page)
+  await new Promise((r) => setTimeout(r, 500))
+  page.holdRpc = false
+  await page.evaluate(() => window.send())
+  await page.waitForFunction(() => /Reimbursed once/.test(document.getElementById('payResult').textContent), { timeout: 60000 })
+  await release(page) // now the old "not paid" answers arrive
+  await page.waitForFunction(() => document.getElementById('checks').querySelectorAll('li').length > 1, { timeout: 30000 })
+  await settle()
+  assert.equal((await state(page)).pay, 'off')
+  assert.equal(await page.$eval('#pay', (b) => b.textContent), 'Already reimbursed')
+  assert.deepEqual(page.errors, [])
+})
+
+test('another step finishing does not light Reimburse for a payment that is sent but unconfirmed', async () => {
+  const page = await open()
+  await slowWallet(page, read('../web/deployment.testnet.json').treasurer)
+  await type(page, fx.receipt)
+  await page.click('#open')
+  await ready(page)
+  page.noReceipt = true
+  await page.click('#pay')
+  await page.waitForFunction(() => window.send, { timeout: 30000 })
+  await page.evaluate(() => window.send())
+  await page.waitForFunction(() => /could not confirm/.test(document.getElementById('payResult').textContent), { timeout: 60000 })
+  assert.equal((await state(page)).pay, 'off')
+  // The practice copy locks every button while it starts, then puts them back. Here it cannot start.
+  page.noPracticeFile = true
+  await page.$eval('#practice', (b) => b.click())
+  await page.waitForFunction(() => /Could not start/.test(document.getElementById('practiceStatus').textContent), { timeout: 60000 })
+  assert.equal((await state(page)).pay, 'off')
   assert.deepEqual(page.errors, [])
 })
 
