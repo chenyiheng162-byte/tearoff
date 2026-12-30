@@ -83,7 +83,9 @@ async function open({ backstop = false } = {}) {
       else if (method === 'eth_getBlockByNumber') result = { number: '0x1', timestamp: '0x1', hash: `0x${word(1)}`, parentHash: `0x${word(0)}`, transactions: [] }
       else if (method === 'eth_call') {
         const { to, data } = params[0]
-        if (data.startsWith(RECORD_COUNT)) result = `0x${word(page.ledgerCount ?? 0)}`
+        // A node that ignores the lent bytecode finds no code at that address and answers with nothing.
+        if (page.noCodeAt && to?.toLowerCase() === page.noCodeAt) result = '0x'
+        else if (data.startsWith(RECORD_COUNT)) result = `0x${word(page.ledgerCount ?? 0)}`
         else if (data.startsWith(RECORDS)) result = `0x${word(BigInt(`0x${data.slice(10)}`) + 1n)}`
         else if (data.startsWith(ATTESTATION)) {
           const inner = [word(1), word(0xbe01n), word(400000), word(2)].join('')
@@ -401,6 +403,17 @@ test('a pool address file that cannot be read is not reported as "no pool deploy
   assert.match(message, /deployment\.testnet\.json.*[Rr]eload/)
   assert.doesNotMatch(message, /not deployed/)
   assert.equal(await page.$eval('main', (n) => n.inert), true)
+  assert.deepEqual(page.errors, [])
+})
+
+test('an empty answer to the contract check is not reported as a refused payment', async () => {
+  const page = await open()
+  page.noCodeAt = read('../web/lent.json').address.toLowerCase()
+  await page.click('#contractCheck')
+  await waitText(page, '#backstopResult', /could not be asked|Not accepted/)
+  const said = await text(page, '#backstopResult')
+  assert.match(said, /could not be asked just now.*says nothing about the payment/)
+  assert.doesNotMatch(said, /Not accepted/)
   assert.deepEqual(page.errors, [])
 })
 

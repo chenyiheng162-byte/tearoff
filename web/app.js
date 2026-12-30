@@ -497,7 +497,8 @@ async function runContractCheck() {
   } catch (e) {
     // A refusal of the last receipt is not said about the one now in the box.
     if (item && current !== item) return backstopSay()
-    const unreachable = /fetch|HTTP|RPC|timed out|timeout|lightwalletd|full node/i.test(errorText(e))
+    // An empty answer ("0x") is a node that never ran the contract, not the contract refusing the payment.
+    const unreachable = /returned no data|fetch|HTTP|RPC|timed out|timeout|lightwalletd|full node/i.test(errorText(e))
     backstopSay(el('p', { className: 'bad', textContent: unreachable
       ? `The contract could not be asked just now: ${errorText(e)} Wait a minute and try again; this says nothing about the payment.`
       : `Not accepted: ${errorText(e)}` }))
