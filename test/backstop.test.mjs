@@ -182,6 +182,29 @@ test('a payment the pool already reimbursed is never paid again', async () => {
   assert.equal(await balance(payee), had)
 })
 
+test('a backstop only takes a payment whose memo names its own pool, within that pool\'s cap', async () => {
+  await fresh()
+  const zero = `0x${'0'.repeat(40)}`
+  const newPool = async (cap) => (await pub.waitForTransactionReceipt({
+    hash: await as(treasurer).deployContract({ ...contracts.pool, args: [token, zero, `0x${'0'.repeat(64)}`, TOKENS_PER_ZEC, cap] }),
+  })).contractAddress
+  const backstopFor = async (poolAddress) =>
+    (await deployBackstop({ rpc, account: treasurer, deployment: { pool: poolAddress, token }, receivers: [receiver], objectionPeriod: DAY })).address
+  const amount = BigInt(payment.zatoshi) * TOKENS_PER_ZEC / 100_000_000n
+
+  // Another pool: same code and merchant, but the payment's memo does not name it.
+  backstop = await backstopFor(await newPool(MAX_PER_CLAIM))
+  await refuses(check(), 'BadMemo')
+  await refuses(send(stranger, 'open', [proof, 0n]), 'BadMemo')
+
+  // The named pool, with a cap one unit under what was paid.
+  await fresh()
+  await anvil.setCode({ address: pool, bytecode: await pub.getCode({ address: await newPool(amount - 1n) }) })
+  backstop = await backstopFor(pool)
+  await refuses(send(stranger, 'open', [proof, 0n]), 'BadAmount')
+  await fresh()
+})
+
 test('the committed Sinsemilla points are the ones the protocol defines', () => {
   const table = readFileSync(join(ROOT, 'contracts/sinsemilla-s.bin')).toString('hex')
   for (const i of [0, 1, 255, 256, 379, 380, 1023]) {
