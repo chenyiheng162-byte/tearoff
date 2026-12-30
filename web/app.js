@@ -136,7 +136,7 @@ function setBusy(on) {
   if (--busyCount > 0) return
   for (const id of BUSY_IDS) $(id).disabled = busySaved.get(id)
   // These four follow the state the flow left behind, not the state it found.
-  $('pay').disabled = !(current && !current.paid && current.rows?.every((r) => r.ok) && current.claim?.state !== 'paid')
+  $('pay').disabled = !(current && !current.paid && !sending() && current.rows?.every((r) => r.ok) && current.claim?.state !== 'paid')
   $('openClaim').disabled = $('backstopOpen').hidden
   $('backstopPay').disabled = $('backstopPay').hidden
   $('objectSend').disabled = $('backstopObject').hidden
@@ -319,6 +319,9 @@ const tearOffWithNoir = () => makeReceipts(async () => {
 // ---------- 2. treasurer ----------
 
 let current
+/** Receipts whose Reimburse is under way, with the deployment it was sent to. Reopening one must not arm the button again. */
+const paying = new Map()
+const sending = () => Boolean(current) && paying.get(encodeReceipt(current.receipt)) === deployment
 
 const read = (functionName, args = []) => publicClient().readContract({ address: deployment.pool, abi: poolAbi, functionName, args })
 const explorer = (kind, value) => (deployment.local || !value ? el('span', { textContent: value }) :
@@ -746,6 +749,11 @@ async function openReceipt() {
       $('pay').disabled = busyCount > 0 || !rows.every((r) => r.ok) || claim.state === 'paid'
       if (claim.state === 'paid') $('pay').textContent = 'Already paid through the backstop'
       else if (amount !== undefined) $('pay').textContent = `Reimburse ${formatUnits(amount, 6)} tUSD${claim.state === 'objected' ? ' (claim objected)' : ''}`
+      if (sending()) {
+        $('pay').disabled = true
+        $('pay').textContent = 'Reimbursing…'
+        $('payResult').replaceChildren(el('p', { textContent: 'A reimbursement for this receipt is still being sent from this page. Reimburse stays off until it ends.' }))
+      }
     }
     await showBackstop(claim)
   } catch (e) {
@@ -950,7 +958,9 @@ async function reimburse() {
   const { receipt, opened, result, amount } = item
   const pressedFor = $('receipt').value.trim()
   $('pay').disabled = true
-  let sent
+  const id = encodeReceipt(receipt)
+  paying.set(id, deployment)
+  let sent, unsure = false
   try {
     out.replaceChildren(el('p', { textContent: 'Sending…' }))
     const wallet = await treasurerSigner()
@@ -988,13 +998,27 @@ async function reimburse() {
     await Promise.all([showLedger(), showBackstop()])
   } catch (e) {
     // The button stays off after a send: opening the receipt again asks the pool first.
-    if (sent) { batchOutdated(true); return out.replaceChildren(...about(pressedFor), ...unconfirmed(sent, e)) }
+    if (sent) { unsure = true; batchOutdated(true); return out.replaceChildren(...about(pressedFor), ...unconfirmed(sent, e)) }
     out.replaceChildren(...about(pressedFor), el('p', { className: 'bad', textContent: `Refused: ${errorText(e)}` }))
     const state = await refreshPayState(item, e)
     if (current === item && state === 'paid') {
       out.append(el('p', { className: 'fine', textContent: 'This output has already been paid, so Reimburse stays off. Open the receipt again to see the record.' }))
     } else if (current === item && state === 'unknown') {
       out.append(el('p', { className: 'fine', textContent: 'The current state could not be re-read from the BNB Chain RPC just now, so Reimburse stays off. Wait a minute and open the receipt again before retrying.' }))
+    }
+  } finally {
+    paying.delete(id)
+    // The same receipt was reopened meanwhile: its button was held off, so say now where the payment stands.
+    if (current && current !== item && encodeReceipt(current.receipt) === id) {
+      // Mined: it is paid, whether or not the chain can be read just now.
+      if (item.paid) {
+        current.paid = item.paid
+        $('pay').textContent = 'Already reimbursed'
+        $('pay').disabled = true
+      } else if (unsure || (await refreshPayState(current, new Error(''))) === 'unknown') {
+        // Sent but unconfirmed, or unreadable, stays off: opening the receipt again asks the pool first.
+        $('pay').textContent = 'Reimburse'
+      }
     }
   }
 }

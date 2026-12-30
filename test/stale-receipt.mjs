@@ -333,6 +333,47 @@ for (const [outcome, answer, wanted] of [['refused', 'decline', /Refused/], ['un
   })
 }
 
+test('the same receipt reopened while its payment is being sent cannot be paid a second time', async () => {
+  const page = await open()
+  await slowWallet(page, read('../web/deployment.testnet.json').treasurer)
+  await type(page, fx.receipt)
+  await page.click('#open')
+  await ready(page)
+  page.noReceipt = true
+  await page.click('#pay')
+  await page.waitForFunction(() => window.send, { timeout: 30000 })
+  await page.click('#open')
+  await page.waitForFunction(() => /still being sent/.test(document.getElementById('payResult').textContent), { timeout: 30000 })
+  await settle()
+  assert.equal((await state(page)).pay, 'off')
+  assert.equal(await page.$eval('#pay', (b) => b.textContent), 'Reimbursing…')
+  // The wallet window is closed without signing: nothing was sent, so the button comes back.
+  await page.evaluate(() => window.decline())
+  await ready(page)
+  assert.match((await state(page)).pay, /^Reimburse 0\.4 tUSD/)
+  assert.doesNotMatch(await page.$eval('#payResult', (n) => n.textContent), /still being sent/)
+  assert.deepEqual(page.errors, [])
+})
+
+test('a receipt reopened while its payment is being sent reads as paid once the payment is mined', async () => {
+  const page = await open()
+  await slowWallet(page, read('../web/deployment.testnet.json').treasurer)
+  await type(page, fx.receipt)
+  await page.click('#open')
+  await ready(page)
+  page.mined = true // and every contract read after the transaction receipt gets no answer
+  await page.click('#pay')
+  await page.waitForFunction(() => window.send, { timeout: 30000 })
+  await page.click('#open')
+  await page.waitForFunction(() => document.getElementById('pay').textContent === 'Reimbursing…', { timeout: 30000 })
+  await page.evaluate(() => window.send())
+  await page.waitForFunction(() => /Reimbursed once/.test(document.getElementById('payResult').textContent), { timeout: 60000 })
+  await settle()
+  assert.equal((await state(page)).pay, 'off')
+  assert.equal(await page.$eval('#pay', (b) => b.textContent), 'Already reimbursed')
+  assert.deepEqual(page.errors, [])
+})
+
 for (const [outcome, answer, mined, wanted] of [['refused', 'decline', false, /Refused/], ['mined', 'send', true, /Claim opened/]]) {
   test(`a claim that ends ${outcome} after the receipt changed says which receipt it is about`, async () => {
     const page = await open({ backstop: { address: `0x${'2'.repeat(40)}` } })
