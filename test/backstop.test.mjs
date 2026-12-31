@@ -3,9 +3,10 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createPublicClient, createTestClient, createWalletClient, encodeAbiParameters, http, keccak256, parseUnits, toHex } from 'viem'
+import { createPublicClient, createTestClient, createWalletClient, encodeAbiParameters, encodeDeployData, http, keccak256, parseUnits, toFunctionSelector, toHex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { ROOT, chainFor, compile, compileBackstop, deployBackstop, MAX_PER_CLAIM, TOKENS_PER_ZEC } from '../scripts/chain.mjs'
 import { receiverPoints, sinsemillaS } from '../scripts/pallas.mjs'
@@ -25,7 +26,7 @@ const pub = createPublicClient({ chain, transport: http(rpc, { timeout: 60_000 }
 const anvil = createTestClient({ chain, mode: 'anvil', transport: http(rpc) })
 const as = (account) => createWalletClient({ chain, account, transport: http(rpc) })
 
-let child, token, backstop, proof, key, clean, parts, receiver
+let child, token, backstop, proof, key, clean, parts, receiver, verifier
 const contracts = compile()
 
 before(async () => {
@@ -44,6 +45,7 @@ before(async () => {
   receiver = receivers[0]
   const d = await deployBackstop({ rpc, account: treasurer, deployment: { pool, token }, receivers, objectionPeriod: DAY })
   backstop = d.address
+  verifier = d.verifier
   const done = await Promise.all(Object.values(d.txs).map((hash) => pub.getTransactionReceipt({ hash })))
   parts = done.slice(0, 3).map((r) => r.contractAddress)
   console.log(`gas to deploy everything: ${done.reduce((n, r) => n + r.gasUsed, 0n)}`)
@@ -111,6 +113,31 @@ test('one wrong byte anywhere is refused', async () => {
   await refuses(check(proof, 2n), 'OtherReceiver')
 })
 
+test('the verifier is built only from the committed table, in order', async () => {
+  const { verifier: contract } = compileBackstop()
+  for (const args of [[parts[1], parts[0], parts[2]], [parts[0], parts[1], token]]) {
+    // BadTable() is all the constructor says, so its four bytes are what comes back.
+    await refuses(pub.call({ data: encodeDeployData({ ...contract, args }) }), toFunctionSelector('BadTable()'))
+  }
+})
+
+test('a header with an impossible target, or without a real Equihash solution, is refused', async () => {
+  const { verifier: contract } = compileBackstop()
+  const open = (header) => pub.readContract({ address: verifier, abi: contract.abi, functionName: 'open', args: [{ ...proof, header }, receiver, 2n ** 256n - 1n] })
+  const withBits = (bits) => {
+    const h = Buffer.from(proof.header.slice(2), 'hex')
+    h.writeUInt32LE(bits, 104)
+    return h
+  }
+  // sign bit set, exponent too large, exponent too small
+  for (const bits of [0x20800000, 0x21000001, 0x03000001]) await refuses(open(toHex(withBits(bits))), 'BadHeader')
+  // The easiest target there is, so the work check passes and only the solution is left to refuse it.
+  const easy = withBits(0x207fffff)
+  const sha = (b) => createHash('sha256').update(b).digest()
+  while (BigInt(`0x${sha(sha(easy)).reverse().toString('hex')}`) > 0x7fffffn << 232n) easy[easy.length - 1]++
+  await refuses(open(toHex(easy)), 'BadEquihash')
+})
+
 test('an encrypted note that lies about the amount does not match the note commitment', async () => {
   const { harness } = compileBackstop({ harness: true })
   const hash = await as(treasurer).deployContract({ ...harness, args: parts })
@@ -120,6 +147,12 @@ test('an encrypted note that lies about the amount does not match the note commi
   assert.equal(await commits(receiver, 0n), true)
   assert.equal(await commits(receiver, 1n), false)
   assert.equal(await commits({ ...receiver, gX: receiver.pkX, gY: receiver.pkY }, 0n), false)
+
+  // And the opening itself refuses when what was mined does not commit to what the note says.
+  const opened = (a) => pub.readContract({ address, abi: harness.abi, functionName: 'openOutput', args: [a, proof.ock, receiver] })
+  assert.equal((await opened(action))[0], BigInt(payment.zatoshi))
+  await refuses(opened(flip(action, 40)), 'CommitmentMismatch') // another nullifier
+  await refuses(opened(flip(action, 100)), 'CommitmentMismatch') // another note commitment
 })
 
 test('nobody objects: a stranger opens and triggers it, only the payee is paid, once', async () => {
@@ -150,10 +183,45 @@ test('the treasurer objects in time: nothing is paid and the money is free again
   const r = await send(treasurer, 'object', [key, 'kickback'])
   assert.equal(r.logs.length, 1)
   assert.equal((await claim()).state, 2)
+  await refuses(send(treasurer, 'object', [key, 'again']), 'NotWaiting')
   assert.equal(await pub.readContract({ address: backstop, abi, functionName: 'reserved' }), 0n)
   await anvil.increaseTime({ seconds: DAY + 1 })
   await anvil.mine({ blocks: 1 })
   await refuses(send(stranger, 'pay', [key]), 'NotWaiting')
+})
+
+test('only the treasurer withdraws, from the backstop and from the pool', async () => {
+  await fresh()
+  await refuses(send(stranger, 'withdraw', [1n]), 'NotTreasurer')
+  await refuses(pub.simulateContract({ address: pool, abi: contracts.pool.abi, functionName: 'withdraw', args: [0n], account: stranger }), 'NotTreasurer')
+})
+
+test('the memo must be exactly the tag, this chain, this pool and a real payee, then only zero bytes', async () => {
+  const { memoHarness } = compileBackstop({ harness: true })
+  const hash = await as(treasurer).deployContract({ ...memoHarness, args: [pool] })
+  const { contractAddress: address } = await pub.waitForTransactionReceipt({ hash })
+  const read = (text, size = 512) => {
+    const memo = Buffer.alloc(size)
+    memo.write(text)
+    return pub.readContract({ address, abi: memoHarness.abi, functionName: 'payeeOf', args: [toHex(memo)] })
+  }
+  const to = payee.slice(2).toLowerCase()
+  const good = `tearoff1:97:${pool.toLowerCase()}:0x${to}`
+  assert.equal((await read(good)).toLowerCase(), payee.toLowerCase())
+  assert.equal((await read(`tearoff1:97:${pool.toLowerCase()}:0x${to.toUpperCase()}`)).toLowerCase(), payee.toLowerCase())
+  const bad = [
+    good.replace('tearoff1', 'tearoff2'),
+    good.replace(':97:', ':56:'), // the same memo written for another chain
+    `${good.slice(0, -43)};0x${to}`,
+    `${good.slice(0, -42)}1x${to}`,
+    `${good.slice(0, -41)}X${to}`,
+    `${good.slice(0, -1)}g`,
+    `${good}0`, // one hex character too many
+    `${good} thanks`,
+    `tearoff1:97:${pool.toLowerCase()}:0x${'0'.repeat(40)}`,
+  ]
+  for (const text of bad) await refuses(read(text), 'BadMemo')
+  await refuses(read(`${good}${'\0'.repeat(20)}x`), 'BadMemo') // hidden behind the padding
 })
 
 test('a claim the backstop cannot cover is not opened', async () => {

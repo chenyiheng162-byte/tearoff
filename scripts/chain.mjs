@@ -59,7 +59,7 @@ export function compile() {
 /** The on-chain Zcash check. Built apart from the pool, whose published bytecode must not change. */
 export function compileBackstop({ harness = false } = {}) {
   const pick = build([...SOURCES.slice(1), ...(harness ? ['../test/CommitmentHarness.sol'] : [])], { optimizer: { enabled: true, runs: 200 }, viaIR: true })
-  return { ...(harness && { harness: pick('CommitmentHarness.sol', 'CommitmentHarness') }), verifier: pick('ShieldedPaymentVerifier.sol', 'ShieldedPaymentVerifier'), backstop: pick('TearoffBackstop.sol', 'TearoffBackstop') }
+  return { ...(harness && { harness: pick('CommitmentHarness.sol', 'CommitmentHarness'), memoHarness: pick('CommitmentHarness.sol', 'MemoHarness') }), verifier: pick('ShieldedPaymentVerifier.sol', 'ShieldedPaymentVerifier'), backstop: pick('TearoffBackstop.sol', 'TearoffBackstop') }
 }
 
 /** A throwaway testnet deployer, kept outside the repository. The key is never printed. */
