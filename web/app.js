@@ -715,7 +715,10 @@ function dropReceipt() {
   $('handCheck').hidden = true
   $('backstopOpen').hidden = $('backstopPay').hidden = $('backstopObject').hidden = true
   $('backstopState').replaceChildren()
-  if ($('receipt').value.trim() !== shownFor) backstopSay()
+  if ($('receipt').value.trim() !== shownFor) {
+    backstopSay()
+    $('backstopReason').value = '' // written about the last receipt; Object would publish it on BNB Chain about this one
+  }
   return ++openRun
 }
 

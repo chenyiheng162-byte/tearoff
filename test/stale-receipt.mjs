@@ -161,6 +161,21 @@ test('receipts that arrive after the transaction id changed are dropped', async 
   assert.equal(await made(page), '')
 })
 
+test('an objection reason does not carry over to another receipt', async () => {
+  const page = await open({ backstop: { address: `0x${'2'.repeat(40)}` } })
+  const reason = () => page.$eval('#backstopReason', (box) => box.value)
+  await fill(page, 'receipt', fx.receipt)
+  await page.click('#open')
+  await page.waitForFunction(() => !document.getElementById('seen').hidden)
+  await fill(page, 'backstopReason', 'wrong merchant')
+  await page.click('#open') // the same receipt again keeps what was typed about it
+  await page.waitForFunction(() => !document.getElementById('seen').hidden)
+  assert.equal(await reason(), 'wrong merchant')
+  await fill(page, 'receipt', 'tearoff1.another')
+  assert.equal(await reason(), '')
+  assert.deepEqual(page.errors, [])
+})
+
 test('a claim is not sent for a receipt that changed while the wallet was connecting', async () => {
   const page = await open({ backstop: { address: `0x${'2'.repeat(40)}` } })
   await page.evaluate(() => {
