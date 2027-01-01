@@ -6,8 +6,9 @@ You bought hosting, a domain or a day of design work for a DAO and paid in shiel
 To be reimbursed you currently send a screenshot (easy to fake) or your viewing key (exposes
 everything). Tearoff hands the treasurer the *outgoing cipher key of one output* instead. It
 opens that payment and nothing else; the treasurer then reimburses once from a pool on BNB Chain.
-If the treasurer never answers, a second contract on BNB Chain can check the shielded payment itself and pay
-(see [what is deployed](#no-answer-from-the-treasurer)).
+If the treasurer never answers, a second contract that the treasurer has set up and funded in advance can check the
+shielded payment itself and pay, unless the treasurer objects in time. It is not yet on the public testnet; try it on the
+practice copy (see [what is deployed](#no-answer-from-the-treasurer)).
 
 Built for the BNB Chain Privacy Hackathon, Shielded Labs x NoirWallet track. Built with AI assistance.
 
@@ -31,7 +32,9 @@ leaves a BNB Attestation Service record.
   the same claim key. The pool contract does not verify Zcash, so a treasurer who enters a made-up key could
   still pay twice ([limits](#limits)). Payouts made through the pool leave a
   ledger other people can read on BNB Chain.
-- **When the treasurer goes quiet:** the contributor does not depend on them; see [No answer from the treasurer](#no-answer-from-the-treasurer).
+- **When the treasurer goes quiet:** silence no longer blocks the payment, if the treasury has set up and funded the
+  backstop contract. The treasurer can still refuse, with a public reason, before the time to object ends; see
+  [No answer from the treasurer](#no-answer-from-the-treasurer).
 - **For BNB Chain:** the payout happens there: stablecoin transfers from a BNB pool and a BNB
   Attestation Service record per claim.
 - **To keep it going:** there is no server and no custody by us; each treasury deploys and funds its own
